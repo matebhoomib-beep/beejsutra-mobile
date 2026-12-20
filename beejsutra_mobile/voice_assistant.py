@@ -238,7 +238,7 @@ def interpret_voice_command(utterance: str, current_lang: str = "en") -> Dict:
         return {"intent": "read_aloud", "language": effective_lang, "action": action, "reply": replies[effective_lang]}
 
     # 2. Order Cancel / Return / Cart Management / Payment Method
-    if any(w in text_lower for w in ["pay by cash", "pay with cash", "cash payment", "cash on", "by cash", "in cash", "नकद", "रोकड़", "રોકડ"]):
+    if any(w in text_lower for w in ["pay by cash", "pay with cash", "cash payment", "cash on", "by cash", "in cash", "select cash", "use cash", "cash option", "नकद", "रोकड़", "રોકડ"]):
         extra_items = _extract_all_seed_items(text_lower)
         replies = {
             "en": "Selected Cash payment option for your order." if not extra_items else "Added seeds to cart with Cash payment selected.",
@@ -250,7 +250,7 @@ def interpret_voice_command(utterance: str, current_lang: str = "en") -> Dict:
             action["items"] = extra_items
         return {"intent": "set_payment_cash", "language": effective_lang, "action": action, "reply": replies[effective_lang]}
 
-    if any(w in text_lower for w in ["qr code", "qr", "upi", "scan and pay", "क्यूआर", "ક્યૂઆર"]):
+    if any(w in text_lower for w in ["qr code", "qr payment", "select qr", "use qr", "qr option", "qr", "upi", "scan and pay", "क्यूआर", "ક્યૂઆર"]):
         extra_items = _extract_all_seed_items(text_lower)
         replies = {
             "en": "Selected QR Code (UPI) payment option and opened your checkout QR." if not extra_items else "Added seeds to cart and opened QR Code payment.",

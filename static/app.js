@@ -1004,6 +1004,8 @@
   }
 
   function openVoiceModal() {
+    const toast = document.getElementById("toast");
+    if (toast) toast.classList.remove("show");
     document.getElementById("voice-modal").classList.add("open");
     document.getElementById("voice-status-text").textContent = t("voice_ready");
     renderVoiceSamples();
@@ -1405,6 +1407,7 @@
       state.speechDetected = false;
       state.lastLoudTime = Date.now();
       state.isListening = true;
+      const startedAt = Date.now();
 
       document.getElementById("voice-text-input").value = "";
       document.getElementById("btn-voice-mic").classList.add("listening");
@@ -1422,7 +1425,11 @@
         setMicLevel(Math.round(rms * 280));
 
         const now = Date.now();
-        if (rms > 0.012) {
+        if (now - startedAt > 12000) {
+          stopListening(true);
+          return;
+        }
+        if (rms > 0.008) {
           state.speechDetected = true;
           state.lastLoudTime = now;
         } else if (state.speechDetected && now - state.lastLoudTime > 2400) {

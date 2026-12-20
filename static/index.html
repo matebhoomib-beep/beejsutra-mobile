@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1B3B2B" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="BeejSutra" />
+  <title>BeejSutra — Mobile Farmer App</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/images/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/images/icons/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Mobile App Launch Splash Screen -->
+  <div id="splash-overlay" class="splash-overlay">
+    <div class="splash-logo">
+      <img src="/static/images/beejsutra-logo.jpg" alt="BeejSutra Logo" />
+    </div>
+    <h1 class="serif" style="font-size: 1.75rem; letter-spacing: 0.14em; margin-bottom: 4px;" data-i18n="brand_title">BEEJSUTRA</h1>
+    <p style="font-size: 0.92rem; color: #E8D5A3; letter-spacing: 0.04em;" data-i18n="splash_subtitle">From Seed to Market &bull; Mobile Farmer App</p>
+  </div>
+
+  <div class="mobile-shell">
+    <div class="mobile-app">
+      <!-- Sticky Mobile Header (Original Earlier Design) -->
+      <header class="app-header">
+        <div class="header-row">
+          <div class="header-brand">
+            <div class="header-logo">
+              <img src="/static/images/beejsutra-logo.jpg" alt="BeejSutra Logo" />
+            </div>
+            <div class="header-title-wrap">
+              <div class="header-title" data-i18n="brand_title">BEEJSUTRA</div>
+              <div class="header-sub" data-i18n="brand_tagline">CHOOSE • GROW • PROSPER</div>
+            </div>
+          </div>
+
+          <div class="header-actions">
+            <button id="btn-install-top" class="header-chip-btn" type="button" style="display: none; background: var(--gold); color: var(--forest-dark); border-color: var(--gold-light);" data-i18n="install_app">Install App</button>
+            <button id="btn-header-orders" class="header-chip-btn" type="button" style="display: none;" data-i18n="my_orders_btn">Orders</button>
+            <button id="btn-header-cart" class="header-chip-btn" type="button" style="display: none;">&#128722; 0</button>
+          </div>
+        </div>
+
+        <div class="header-subbar">
+          <div class="lang-pill-group" role="group" aria-label="Language">
+            <button class="lang-btn active" data-lang="en" type="button">EN</button>
+            <button class="lang-btn" data-lang="hi" type="button">हिंदी</button>
+            <button class="lang-btn" data-lang="gu" type="button">ગુજરાતી</button>
+          </div>
+
+          <div class="sub-actions-right">
+            <button id="btn-back" class="mini-pill-btn" type="button" style="display: none;">&#8592; <span data-i18n="back">Back</span></button>
+            <span id="header-farmer-tag" style="font-size: 0.76rem; color: #DDE7C7; font-weight: 700;"></span>
+            <button id="btn-logout" class="mini-pill-btn" type="button" style="display: none;" data-i18n="logout_btn">Logout</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Mobile Stage -->
+      <main class="app-main">
+
+        <!-- 1. FARMER REGISTRATION & LOGIN (Original Clean Card, Zero OTP) -->
+        <section id="screen-auth" class="screen">
+          <div class="m-card" style="padding: 20px 16px;">
+            <h2 class="m-heading serif" data-i18n="auth_title">Farmer Registration &amp; Login</h2>
+            <p class="m-sub" style="margin-bottom: 14px;" data-i18n="auth_subtitle">Enter your details once to access BeejSutra on your phone.</p>
+
+            <div id="auth-error-box" class="alert-box alert-error" style="display: none;"></div>
+
+            <form id="auth-form" novalidate>
+              <div class="field-group">
+                <label class="field-label" for="reg-name" data-i18n="farmer_name_label">Farmer Name *</label>
+                <input id="reg-name" class="m-input" type="text" autocomplete="name" data-i18n-placeholder="farmer_name_placeholder" placeholder="Enter your full name" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="reg-village" data-i18n="village_label">Village / District</label>
+                <input id="reg-village" class="m-input" type="text" autocomplete="address-level2" data-i18n-placeholder="village_placeholder" placeholder="e.g., Anand, Gujarat" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="reg-mobile" data-i18n="mobile_label">Mobile Number *</label>
+                <div class="phone-row">
+                  <select id="reg-country-code" class="country-code-box" aria-label="Country code">
+                    <option value="+91" selected>+91</option>
+                    <option value="+1">+1</option>
+                  </select>
+                  <input id="reg-mobile" class="m-input" type="tel" inputmode="tel" maxlength="18" autocomplete="tel" data-i18n-placeholder="mobile_placeholder" placeholder="10-digit mobile number" />
+                </div>
+              </div>
+
+              <button id="btn-login" class="btn-primary" type="submit" style="margin-top: 6px;" data-i18n="login_btn">LOGIN TO BEEJSUTRA</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- 2. HOME DASHBOARD (Strictly 3 Primary Actions: BUY SEEDS, SELL CROPS, LOCATION-BASED SEED RECOMMENDATION) -->
+        <section id="screen-home" class="screen">
+          <div class="hero-card">
+            <h2 id="home-greeting" class="serif">Namaskar!</h2>
+            <p data-i18n="greeting_subtitle">Choose what you would like to do today:</p>
+          </div>
+
+          <div id="install-banner" class="install-banner" style="display: none;">
+            <div style="min-width: 0;">
+              <div style="font-weight: 800; font-size: 0.92rem; color: var(--forest);" data-i18n="install_banner_title">Install BeejSutra on Your Phone</div>
+              <div id="install-banner-sub" style="font-size: 0.78rem; color: var(--text-muted);" data-i18n="install_banner_sub">Add to Home Screen for instant fullscreen access.</div>
+            </div>
+            <button id="btn-install-banner" class="btn-primary" type="button" style="width: auto; min-height: 40px; padding: 8px 14px; font-size: 0.84rem;" data-i18n="install_app">Install App</button>
+          </div>
+
+          <div class="primary-actions-stack">
+            <!-- 1. BUY SEEDS -->
+            <button id="dash-buy-seeds" class="dashboard-action-btn" type="button">
+              <div class="dash-icon dash-icon-buy">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6 3h12l1 5v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8l1-5z"/>
+                  <path d="M5 8h14"/>
+                  <path d="M12 12c-2 0-3 1.5-3 3s1 3 3 3 3-1.5 3-3-1-3-3-3z"/>
+                </svg>
+              </div>
+              <div class="dash-text-wrap">
+                <div class="dash-title serif" data-i18n="action_buy_seeds">BUY SEEDS</div>
+                <div class="dash-sub" data-i18n="action_buy_seeds_sub">500g packs • Save ₹50–₹80 vs organic market</div>
+              </div>
+              <span class="dash-arrow">&rsaquo;</span>
+            </button>
+
+            <!-- 2. SELL CROPS -->
+            <button id="dash-sell-crops" class="dashboard-action-btn" type="button">
+              <div class="dash-icon dash-icon-sell">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 7h11v9H3z"/>
+                  <path d="M14 10h4l3 3v3h-7v-6z"/>
+                  <circle cx="7.5" cy="18" r="2"/>
+                  <circle cx="17.5" cy="18" r="2"/>
+                </svg>
+              </div>
+              <div class="dash-text-wrap">
+                <div class="dash-title serif" data-i18n="action_sell_crops">SELL CROPS</div>
+                <div class="dash-sub" data-i18n="action_sell_crops_sub">Fair direct rates above wholesaler prices</div>
+              </div>
+              <span class="dash-arrow">&rsaquo;</span>
+            </button>
+
+            <!-- 3. LOCATION-BASED SEED RECOMMENDATION -->
+            <button id="dash-recommend" class="dashboard-action-btn" type="button">
+              <div class="dash-icon dash-icon-rec">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 21s-6-5.33-6-10a6 6 0 1 1 12 0c0 4.67-6 10-6 10z"/>
+                  <circle cx="12" cy="11" r="2.2"/>
+                </svg>
+              </div>
+              <div class="dash-text-wrap">
+                <div class="dash-title serif" data-i18n="action_recommend">LOCATION-BASED SEED RECOMMENDATION</div>
+                <div class="dash-sub" data-i18n="action_recommend_sub">Live Open-Meteo weather &amp; suitable seeds for your area</div>
+              </div>
+              <span class="dash-arrow">&rsaquo;</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 3. LOCATION PERMISSION & MANUAL LOCATION SELECTION SCREEN -->
+        <section id="screen-location" class="screen">
+          <div id="loc-permission-card" class="m-card">
+            <h2 class="m-heading serif" data-i18n="loc_perm_title">Location Access for Seed Advice</h2>
+            <p class="m-sub" style="margin-bottom: 14px;" data-i18n="loc_perm_desc">BeejSutra uses your village/farm location to fetch live temperature, rainfall, humidity, and forecast from Open-Meteo so we can recommend suitable seeds for your weather.</p>
+
+            <div id="loc-status-banner" class="alert-box alert-info" style="display: none;"></div>
+
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+              <button id="btn-allow-gps" class="btn-primary" type="button" data-i18n="allow_gps_btn">Allow Location (GPS)</button>
+              <button id="btn-deny-manual" class="btn-secondary" type="button" style="width: 100%;" data-i18n="deny_manual_btn">Deny / Enter Manually</button>
+            </div>
+          </div>
+
+          <div id="manual-loc-card" class="m-card" style="display: none;">
+            <h3 class="m-heading serif" style="font-size: 1.15rem;" data-i18n="manual_loc_title">Select Village, City or District</h3>
+            <form id="manual-loc-form" style="display: flex; gap: 8px; margin: 10px 0 12px; width: 100%; min-width: 0;">
+              <input id="manual-loc-input" class="m-input" type="text" style="flex: 1; min-width: 0;" data-i18n-placeholder="manual_loc_placeholder" placeholder="Search village, city or district..." />
+              <button class="btn-primary" type="submit" style="width: auto; padding: 0 16px; flex-shrink: 0;" data-i18n="search_loc_btn">Search</button>
+            </form>
+
+            <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); margin-bottom: 6px;" data-i18n="popular_regions_label">Or tap a farming region:</div>
+            <div id="loc-results-list" class="chips-wrap"></div>
+          </div>
+        </section>
+
+        <!-- 4. WEATHER API INFO + WEATHER-BASED SEED RECOMMENDATIONS -->
+        <section id="screen-recommend" class="screen">
+          <!-- LIVE WEATHER API DATA ALWAYS DISPLAYED ABOVE RECOMMENDATIONS -->
+          <div id="weather-loading-card" class="m-card" style="display: none; text-align: center; padding: 26px 16px;">
+            <div style="font-weight: 800; color: var(--forest);" data-i18n="weather_loading">Fetching real-time weather from Open-Meteo...</div>
+          </div>
+
+          <div id="weather-error-card" class="m-card" style="display: none;">
+            <div class="alert-box alert-error" style="margin-bottom: 6px;">
+              <div style="font-size: 1rem;" data-i18n="weather_unavailable_title">Weather Information Temporarily Unavailable</div>
+              <div style="font-weight: 500; font-size: 0.84rem; margin-top: 4px;" data-i18n="weather_unavailable_desc">Unable to retrieve live weather from Open-Meteo right now. Please check your internet connection and retry.</div>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button id="btn-retry-weather" class="btn-primary" type="button" style="flex: 1; min-height: 44px;" data-i18n="retry_weather_btn">Retry Weather</button>
+              <button id="btn-error-change-loc" class="btn-secondary" type="button" style="flex: 1;" data-i18n="change_location_btn">Change Location</button>
+            </div>
+          </div>
+
+          <div id="weather-api-card" class="weather-card" style="display: none;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;">
+              <span style="font-size: 0.78rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--leaf);" data-i18n="weather_heading">Live Local Weather (API Data)</span>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button id="btn-refresh-weather" class="btn-secondary" type="button" style="min-height: 32px; padding: 4px 10px; font-size: 0.76rem;" data-i18n="refresh_weather_btn">Refresh</button>
+                <button id="btn-read-weather" class="btn-secondary" type="button" style="min-height: 32px; padding: 4px 10px; font-size: 0.76rem;" data-i18n="read_weather_btn">Read Aloud</button>
+                <button id="btn-change-loc" class="btn-secondary" type="button" style="min-height: 32px; padding: 4px 10px; font-size: 0.76rem;" data-i18n="change_location_btn">Change Location</button>
+              </div>
+            </div>
+
+            <div id="weather-cached-banner" class="alert-box alert-warn" style="display: none; font-size: 0.8rem;"></div>
+
+            <div class="weather-top-row">
+              <div>
+                <div style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted);" data-i18n="w_location">Detected Location</div>
+                <div id="w-loc-name" class="weather-loc-name">--</div>
+                <div id="w-coords" class="weather-coords">--</div>
+              </div>
+            </div>
+
+            <div class="weather-hero-temp">
+              <div>
+                <div style="font-size: 0.74rem; color: var(--gold-light); font-weight: 700;" data-i18n="w_temp">Temperature</div>
+                <div id="w-temp" class="temp-big">--°C</div>
+              </div>
+              <div style="text-align: right;">
+                <div style="font-size: 0.74rem; color: var(--gold-light); font-weight: 700;" data-i18n="w_condition">Condition</div>
+                <div id="w-condition" style="font-size: 1.02rem; font-weight: 800;">--</div>
+              </div>
+            </div>
+
+            <div class="weather-metrics-grid">
+              <div class="w-metric">
+                <div class="w-metric-lbl" data-i18n="w_humidity">Humidity</div>
+                <div id="w-humidity" class="w-metric-val">--%</div>
+              </div>
+              <div class="w-metric">
+                <div class="w-metric-lbl" data-i18n="w_rain">Rain / Precip</div>
+                <div id="w-rain" class="w-metric-val">-- mm</div>
+              </div>
+              <div class="w-metric">
+                <div class="w-metric-lbl" data-i18n="w_wind">Wind Speed</div>
+                <div id="w-wind" class="w-metric-val">-- km/h</div>
+              </div>
+            </div>
+
+            <div style="font-size: 0.78rem; font-weight: 800; color: var(--forest);" data-i18n="w_forecast">3-Day Forecast</div>
+            <div id="w-forecast-grid" class="forecast-grid"></div>
+
+            <div class="weather-meta-footer">
+              <div><strong data-i18n="w_source">API Source</strong>: <span id="w-source">Open-Meteo Weather API</span></div>
+              <div id="w-station-row" style="display: none;"><strong data-i18n="w_station">Verified Data</strong>: <span id="w-station">--</span></div>
+              <div><strong data-i18n="w_updated">Last Updated</strong>: <span id="w-updated">--</span></div>
+            </div>
+          </div>
+
+          <!-- SEED RECOMMENDATIONS SECTION (BELOW LIVE WEATHER API INFO) -->
+          <div id="recommendations-section" style="display: none;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
+              <h3 class="m-heading serif" style="font-size: 1.18rem; margin: 0;" data-i18n="rec_heading">Recommended Seeds for Your Weather</h3>
+              <button id="btn-read-recs" class="btn-secondary" type="button" style="min-height: 34px; padding: 5px 10px; font-size: 0.76rem;" data-i18n="read_recs_btn">Read Recommendations</button>
+            </div>
+            <div class="alert-box alert-info" style="font-size: 0.8rem; font-weight: 600;" data-i18n="rec_disclaimer">
+              Note: Recommendations are based on local weather and seasonal conditions. Weather data alone cannot determine soil suitability or guarantee crop yield.
+            </div>
+            <div id="rec-list" class="rec-list"></div>
+          </div>
+        </section>
+
+        <!-- 5. BUY SEEDS CATALOG -->
+        <section id="screen-buy-seeds" class="screen">
+          <div class="m-card" style="padding: 14px;">
+            <h2 class="m-heading serif" data-i18n="buy_seeds_title">Buy Quality 500g Seeds</h2>
+            <p class="m-sub" style="margin-bottom: 10px;" data-i18n="buy_seeds_subtitle">Organic-grade seeds at ₹50–₹80 below market price.</p>
+
+            <div id="category-tabs" class="cat-pills-wrap">
+              <button class="cat-pill active" data-cat="all" type="button" data-i18n="cat_all">All</button>
+              <button class="cat-pill" data-cat="vegetable" type="button" data-i18n="cat_vegetable">Vegetables</button>
+              <button class="cat-pill" data-cat="fruit" type="button" data-i18n="cat_fruit">Fruits</button>
+              <button class="cat-pill" data-cat="flower" type="button" data-i18n="cat_flower">Flowers</button>
+              <button class="cat-pill" data-cat="field" type="button" data-i18n="cat_field">Field Crops</button>
+            </div>
+          </div>
+
+          <div id="catalog-grid" class="catalog-grid-2"></div>
+        </section>
+
+        <!-- 6. CART & ORDER CONFIRMATION -->
+        <section id="screen-checkout" class="screen">
+          <div class="m-card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <h2 class="m-heading serif" style="margin: 0;" data-i18n="checkout_title">Your Seed Cart</h2>
+              <button id="btn-clear-cart" class="btn-secondary" type="button" style="min-height: 34px; padding: 4px 10px; font-size: 0.78rem;" data-i18n="clear_cart_btn">Clear</button>
+            </div>
+            <p class="m-sub" style="margin-bottom: 12px;" data-i18n="checkout_subtitle">Review 500g seed packets and confirm your order.</p>
+
+            <div id="cart-items-list"></div>
+            <button id="btn-add-more-seeds" class="btn-secondary" type="button" style="width: 100%; margin-top: 6px;" data-i18n="add_more_seeds_btn">+ Add More Seeds</button>
+
+            <div style="margin-top: 14px;">
+              <label class="field-label" data-i18n="payment_method_label">Payment Method</label>
+              <div class="pay-grid">
+                <button type="button" class="choice-btn active" data-pay="UPI QR" data-i18n="pay_upi">UPI / QR Scan</button>
+                <button type="button" class="choice-btn" data-pay="Cash on Pickup" data-i18n="pay_cash">Cash on Pickup</button>
+              </div>
+            </div>
+
+            <div class="total-bar">
+              <span style="font-weight: 800; color: var(--forest);" data-i18n="total_amount_label">Total Amount</span>
+              <strong id="checkout-total">₹0</strong>
+            </div>
+
+            <button id="btn-confirm-order" class="btn-primary" type="button" data-i18n="confirm_order_btn">CONFIRM ORDER</button>
+          </div>
+        </section>
+
+        <!-- 7. ORDER RECEIPT -->
+        <section id="screen-order-receipt" class="screen">
+          <div class="m-card" style="text-align: center;">
+            <div style="width: 58px; height: 58px; border-radius: 50%; background: #E1F2E4; color: var(--success); font-size: 1.8rem; font-weight: 800; display: flex; align-items: center; justify-content: center; margin: 0 auto 10px;">&#10003;</div>
+            <h2 class="m-heading serif" data-i18n="order_confirmed_title">Seed Order Confirmed!</h2>
+            <p class="m-sub" data-i18n="order_confirmed_sub">Your 500g seed packets are booked and ready.</p>
+            <div id="order-receipt-rows" class="receipt-rows" style="text-align: left;"></div>
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              <button id="btn-cancel-latest-order" class="btn-danger-outline" type="button" data-i18n="cancel_mistake_btn">Cancel Order (Mistake?)</button>
+              <button id="btn-order-home" class="btn-primary" type="button" data-i18n="back_home_btn">Back to Home</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. MY ORDERS & CANCEL / RETURN -->
+        <section id="screen-orders" class="screen">
+          <div class="m-card">
+            <h2 class="m-heading serif" data-i18n="orders_title">My Orders &amp; Returns</h2>
+            <p class="m-sub" style="margin-bottom: 12px;" data-i18n="orders_subtitle">Cancel a mistaken order or return a defective packet for an instant refund.</p>
+            <div id="orders-list"></div>
+          </div>
+        </section>
+
+        <!-- 9. SELL CROPS -->
+        <section id="screen-sell-crops" class="screen">
+          <div class="m-card">
+            <h2 class="m-heading serif" data-i18n="sell_crops_title">Sell Your Harvest</h2>
+            <p class="m-sub" style="margin-bottom: 12px;" data-i18n="sell_crops_subtitle">Earn more than typical wholesaler rates with transparent weighing.</p>
+
+            <label class="field-label" data-i18n="choose_crop_label">1. Select Crop</label>
+            <div id="sell-crops-grid" class="sell-crop-grid"></div>
+
+            <label class="field-label" data-i18n="weight_label">2. Harvest Weight (kg)</label>
+            <div class="weight-pills">
+              <button type="button" class="weight-pill" data-weight="25">25 kg</button>
+              <button type="button" class="weight-pill active" data-weight="50">50 kg</button>
+              <button type="button" class="weight-pill" data-weight="100">100 kg</button>
+              <button type="button" class="weight-pill" data-weight="250">250 kg</button>
+            </div>
+            <input id="sell-weight-input" class="m-input" type="number" min="1" max="50000" value="50" style="margin-bottom: 12px;" />
+
+            <label class="field-label" data-i18n="quality_label">3. Crop Quality Grade</label>
+            <div class="pay-grid" style="margin-bottom: 12px;">
+              <button type="button" class="choice-btn active" data-grade="A" data-i18n="grade_a">Grade A (Fresh)</button>
+              <button type="button" class="choice-btn" data-grade="B" data-i18n="grade_b">Grade B (Standard)</button>
+            </div>
+
+            <label class="field-label" data-i18n="payout_method_label">4. Payout Method</label>
+            <div class="pay-grid">
+              <button type="button" class="choice-btn active" data-payout="Direct UPI / Bank" data-i18n="payout_upi">Direct UPI / Bank</button>
+              <button type="button" class="choice-btn" data-payout="Cash Voucher" data-i18n="payout_cash">Cash Voucher</button>
+            </div>
+
+            <div class="total-bar">
+              <span style="font-weight: 800; color: var(--forest);" data-i18n="estimated_payout_label">Guaranteed Payout</span>
+              <strong id="sell-total-payout">₹550</strong>
+            </div>
+
+            <button id="btn-confirm-sale" class="btn-primary" type="button" data-i18n="confirm_sale_btn">CONFIRM SALE</button>
+          </div>
+        </section>
+
+        <!-- 10. SALE RECEIPT -->
+        <section id="screen-sale-receipt" class="screen">
+          <div class="m-card" style="text-align: center;">
+            <div style="width: 58px; height: 58px; border-radius: 50%; background: #E1F2E4; color: var(--success); font-size: 1.8rem; font-weight: 800; display: flex; align-items: center; justify-content: center; margin: 0 auto 10px;">&#10003;</div>
+            <h2 class="m-heading serif" data-i18n="sale_confirmed_title">Harvest Sale Confirmed!</h2>
+            <p class="m-sub" data-i18n="sale_confirmed_sub">Your produce pickup and payout are scheduled.</p>
+            <div id="sale-receipt-rows" class="receipt-rows" style="text-align: left;"></div>
+            <button id="btn-sale-home" class="btn-primary" type="button" data-i18n="back_home_btn">Back to Home</button>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- Bottom Fixed Mobile Tab Bar -->
+      <nav id="bottom-nav" class="bottom-nav" style="display: none;" aria-label="Mobile Navigation">
+        <button class="bnav-item active" data-nav="screen-home" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 10.5L12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+          <span data-i18n="nav_home">Home</span>
+        </button>
+
+        <button class="bnav-item" data-nav="screen-recommend" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 21s-6-5.33-6-10a6 6 0 1 1 12 0c0 4.67-6 10-6 10z"/><circle cx="12" cy="11" r="2"/></svg>
+          <span data-i18n="nav_weather">Seeds AI</span>
+        </button>
+
+        <div class="bnav-mic-wrap">
+          <button id="btn-open-voice" class="bnav-mic-btn" type="button" aria-label="Voice Assistant">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+          </button>
+        </div>
+
+        <button class="bnav-item" data-nav="screen-buy-seeds" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M6 3h12l1 5v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V8l1-5z"/><path d="M5 8h14"/></svg>
+          <span data-i18n="nav_buy">Buy</span>
+        </button>
+
+        <button class="bnav-item" data-nav="screen-sell-crops" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 7h11v9H3z"/><path d="M14 10h4l3 3v3h-7v-6z"/><circle cx="7.5" cy="18" r="2"/><circle cx="17.5" cy="18" r="2"/></svg>
+          <span data-i18n="nav_sell">Sell</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Seed Detail Bottom Sheet -->
+  <div id="seed-detail-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="bottom-sheet">
+      <div class="sheet-header">
+        <h3 id="detail-title" class="serif" style="color: var(--forest); font-size: 1.18rem;">500g Seed</h3>
+        <button id="btn-close-detail" class="close-x-btn" type="button">&times;</button>
+      </div>
+      <div style="display: flex; gap: 12px; align-items: center; margin-bottom: 12px;">
+        <img id="detail-img" src="" alt="Seed" style="width: 92px; height: 92px; border-radius: 12px; object-fit: cover;" />
+        <div>
+          <div id="detail-price" style="font-size: 1.35rem; font-weight: 800; color: var(--gold);">₹180</div>
+          <div id="detail-org-compare" style="font-size: 0.82rem; color: var(--success); font-weight: 700;"></div>
+          <div id="detail-stock" style="font-size: 0.84rem; color: var(--text-muted); font-weight: 700; margin-top: 2px;"></div>
+        </div>
+      </div>
+      <div class="rec-weather-box" style="margin-bottom: 10px;">
+        <div><strong data-i18n="detail_weather_label">Ideal Weather Conditions</strong>: <span id="detail-weather"></span></div>
+        <div style="margin-top: 4px;"><strong data-i18n="detail_harvest_label">BeejSutra Harvest Buyback Rate</strong>: <span id="detail-harvest"></span></div>
+      </div>
+      <button id="btn-detail-add" class="btn-primary" type="button" data-i18n="add_to_cart_btn">Add to Cart</button>
+    </div>
+  </div>
+
+  <!-- Order Cancel / Return Reason Bottom Sheet -->
+  <div id="order-action-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="bottom-sheet">
+      <div class="sheet-header">
+        <h3 id="order-action-title" class="serif" style="color: var(--forest);">Cancel Order</h3>
+        <button id="btn-close-order-action" class="close-x-btn" type="button">&times;</button>
+      </div>
+      <p id="order-action-summary" class="m-sub" style="font-weight: 700; margin-bottom: 10px;"></p>
+      <strong style="font-size: 0.88rem; color: var(--forest);" data-i18n="select_reason_label">Select Reason:</strong>
+      <div id="order-reasons-wrap" class="chips-wrap"></div>
+      <input id="order-reason-input" class="m-input" type="text" style="margin-bottom: 10px;" data-i18n-placeholder="other_reason_placeholder" placeholder="Or enter details..." />
+      <div class="total-bar">
+        <span style="font-weight: 800; color: var(--forest);" data-i18n="refund_amount_label">Refund Amount</span>
+        <strong id="order-refund-value">₹0</strong>
+      </div>
+      <button id="btn-submit-order-action" class="btn-primary" type="button">CONFIRM</button>
+    </div>
+  </div>
+
+  <!-- Voice Assistant Bottom Sheet -->
+  <div id="voice-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="bottom-sheet">
+      <div class="sheet-header">
+        <h3 class="serif" style="color: var(--forest); font-size: 1.2rem;" data-i18n="voice_title">BeejSutra Voice Assistant</h3>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <button id="btn-toggle-tts" class="btn-secondary" type="button" style="min-height: 34px; padding: 4px 10px; font-size: 0.78rem;" data-i18n="voice_sound_on">Voice: ON</button>
+          <button id="btn-close-voice" class="close-x-btn" type="button">&times;</button>
+        </div>
+      </div>
+
+      <p class="m-sub" data-i18n="voice_subtitle">Speak in English, Hindi, or Gujarati — or tap any quick command below.</p>
+
+      <div style="background: var(--white); border: 1.5px solid var(--border); border-radius: 16px; padding: 14px; text-align: center; margin: 10px 0;">
+        <button id="btn-voice-mic" class="voice-pulse-btn" type="button" title="Microphone">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+        </button>
+        <div id="voice-status-text" style="font-weight: 800; font-size: 0.9rem; color: var(--forest);" data-i18n="voice_ready">Tap Microphone to Speak</div>
+        <button id="btn-voice-done" class="btn-secondary" type="button" style="display: none; margin-top: 8px; min-height: 38px; padding: 6px 14px;" data-i18n="voice_done_btn">Finish &amp; Run</button>
+      </div>
+
+      <strong style="font-size: 0.84rem; color: var(--forest);" data-i18n="voice_samples_label">Quick Voice Commands:</strong>
+      <div id="voice-samples-wrap" class="chips-wrap"></div>
+
+      <form id="voice-text-form" style="display: flex; gap: 8px; width: 100%; min-width: 0;">
+        <input id="voice-text-input" class="m-input" type="text" style="flex: 1; min-width: 0;" data-i18n-placeholder="voice_input_placeholder" placeholder="Speak or type command..." />
+        <button class="btn-primary" type="submit" style="width: auto; padding: 0 16px; flex-shrink: 0;" data-i18n="voice_send_btn">Run</button>
+      </form>
+
+      <div id="voice-reply-bubble" class="alert-box alert-info" style="display: none; margin-top: 10px; margin-bottom: 0;"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

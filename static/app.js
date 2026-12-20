@@ -1,0 +1,1400 @@
+/* BeejSutra Mobile PWA Controller (Classic Design + Direct Login + Accurate Live Weather) */
+
+(function () {
+  function safeGetStorage(key, fallback = "") {
+    try {
+      const val = window.localStorage.getItem(key);
+      return val !== null ? val : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function safeSetStorage(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (_) {}
+  }
+
+  function safeRemoveStorage(key) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch (_) {}
+  }
+
+  let initialCart = [];
+  try {
+    const parsedCart = JSON.parse(safeGetStorage("beejsutra_mobile_cart", "[]"));
+    if (Array.isArray(parsedCart)) initialCart = parsedCart;
+  } catch (_) {}
+
+  const state = {
+    lang: safeGetStorage("beejsutra_lang", "en"),
+    sessionToken: safeGetStorage("beejsutra_mobile_session", ""),
+    currentScreen: "screen-auth",
+    history: [],
+    farmer: null,
+    seeds: [],
+    selectedCategory: "all",
+    detailSeed: null,
+    locationState: null, // { latitude, longitude, location_name, source }
+    weatherData: null,
+    weatherFetchedAt: 0,
+    recommendations: [],
+    isWeatherCached: false,
+    cart: initialCart,
+    paymentMethod: "UPI QR",
+    lastOrder: null,
+    ordersList: [],
+    pendingOrderAction: null,
+    sellCropId: "potato",
+    sellWeightKg: 50,
+    sellGrade: "A",
+    sellPayoutMethod: "Direct UPI / Bank",
+    ttsEnabled: true,
+    recognition: null,
+    isListening: false,
+    accumulatedFinal: "",
+    latestTranscript: "",
+    silenceTimer: null,
+    restartAttempts: 0,
+    deferredInstallPrompt: null,
+  };
+
+  function t(key) {
+    const dict = window.BEEJSUTRA_MOBILE_I18N[state.lang] || window.BEEJSUTRA_MOBILE_I18N.en;
+    return dict[key] !== undefined ? dict[key] : (window.BEEJSUTRA_MOBILE_I18N.en[key] || key);
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    setTimeout(() => el.classList.remove("show"), 2700);
+  }
+
+  function prefix500g(seedObj) {
+    const rawName = seedObj.names[state.lang] || seedObj.names.en;
+    return `500g — ${rawName}`;
+  }
+
+  function saveCart() {
+    try {
+      const compact = state.cart.map((c) => ({ seed_id: c.seed.id, quantity: c.quantity }));
+      safeSetStorage("beejsutra_mobile_cart", JSON.stringify(compact));
+    } catch (_) {}
+  }
+
+  function restoreCartFromStorage() {
+    try {
+      const compact = JSON.parse(safeGetStorage("beejsutra_mobile_cart", "[]"));
+      const rebuilt = [];
+      compact.forEach((it) => {
+        const s = state.seeds.find((x) => x.id === it.seed_id);
+        if (s && it.quantity > 0) rebuilt.push({ seed: s, quantity: it.quantity });
+      });
+      state.cart = rebuilt;
+    } catch (_) {
+      state.cart = [];
+    }
+  }
+
+  async function parseJsonSafe(res) {
+    const raw = await res.text();
+    if (!raw) return {};
+    try {
+      return JSON.parse(raw);
+    } catch (_) {
+      return { error: `Unexpected server response (${res.status})` };
+    }
+  }
+
+  async function apiGet(url) {
+    const headers = {};
+    if (state.sessionToken) headers["Authorization"] = `Bearer ${state.sessionToken}`;
+    const res = await fetch(url, { credentials: "same-origin", headers });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  async function apiPost(url, payload) {
+    const headers = { "Content-Type": "application/json" };
+    if (state.sessionToken) headers["Authorization"] = `Bearer ${state.sessionToken}`;
+    const res = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.payload = data;
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  /* ---- Language & Translations ---- */
+  function applyTranslations() {
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      el.textContent = t(el.getAttribute("data-i18n"));
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+    });
+    document.querySelectorAll(".lang-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-lang") === state.lang);
+    });
+    updateHeaderUI();
+    renderVoiceSamples();
+    updateTtsButton();
+
+    if (state.currentScreen === "screen-recommend") renderWeatherAndRecs();
+    if (state.currentScreen === "screen-buy-seeds") renderCatalog();
+    if (state.currentScreen === "screen-checkout") renderCheckout();
+    if (state.currentScreen === "screen-orders") renderOrdersList();
+    if (state.currentScreen === "screen-sell-crops") renderSellCrops();
+  }
+
+  function setLanguage(lang) {
+    if (!["en", "hi", "gu"].includes(lang)) return;
+    state.lang = lang;
+    safeSetStorage("beejsutra_lang", lang);
+    applyTranslations();
+  }
+
+  /* ---- Navigation ---- */
+  function updateHeaderUI() {
+    const isLoggedIn = Boolean(state.farmer);
+    const isHome = state.currentScreen === "screen-home";
+    document.getElementById("bottom-nav").style.display = isLoggedIn ? "grid" : "none";
+    document.getElementById("btn-header-orders").style.display = isLoggedIn ? "inline-flex" : "none";
+    document.getElementById("btn-logout").style.display = isLoggedIn ? "inline-flex" : "none";
+    document.getElementById("btn-back").style.display = isLoggedIn && !isHome ? "inline-flex" : "none";
+    document.getElementById("header-farmer-tag").textContent = isLoggedIn ? state.farmer.name : "";
+
+    const greetingEl = document.getElementById("home-greeting");
+    if (greetingEl) {
+      greetingEl.textContent = isLoggedIn
+        ? t("greeting_title").replace("{name}", state.farmer.name)
+        : t("greeting_title").replace("{name}", "Kisan Bhai");
+    }
+
+    const totalCart = state.cart.reduce((s, i) => s + i.quantity, 0);
+    const cartBtn = document.getElementById("btn-header-cart");
+    if (isLoggedIn && totalCart > 0) {
+      cartBtn.style.display = "inline-flex";
+      cartBtn.textContent = `🛒 ${totalCart}`;
+    } else {
+      cartBtn.style.display = "none";
+    }
+
+    document.querySelectorAll(".bnav-item").forEach((btn) => {
+      const target = btn.getAttribute("data-nav");
+      const active =
+        target === state.currentScreen ||
+        (target === "screen-recommend" && state.currentScreen === "screen-location") ||
+        (target === "screen-buy-seeds" && state.currentScreen === "screen-checkout");
+      btn.classList.toggle("active", active);
+    });
+  }
+
+  function navigateTo(screenId, pushHistory = true) {
+    if (!state.farmer && screenId !== "screen-auth") {
+      screenId = "screen-auth";
+    }
+    if (pushHistory && state.currentScreen !== screenId && state.currentScreen !== "screen-auth") {
+      state.history.push(state.currentScreen);
+    }
+    state.currentScreen = screenId;
+    document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("active", s.id === screenId));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    updateHeaderUI();
+  }
+
+  function goBack() {
+    const prev = state.history.pop();
+    if (prev) navigateTo(prev, false);
+    else navigateTo("screen-home", false);
+  }
+
+  /* ---- Direct Farmer Registration & Login (No OTP) ---- */
+  function showAuthError(msg) {
+    const box = document.getElementById("auth-error-box");
+    if (!box) return;
+    if (!msg) {
+      box.style.display = "none";
+      box.textContent = "";
+      return;
+    }
+    box.textContent = msg;
+    box.style.display = "block";
+  }
+
+  function extractMobile10(rawInput) {
+    const allDigits = (rawInput || "").replace(/\D/g, "");
+    if (allDigits.length < 10) return "";
+    // Accepts 9876543210, 09876543210, +91 98765 43210, or 919876543210 reliably
+    return allDigits.slice(-10);
+  }
+
+  async function loginFarmer() {
+    showAuthError("");
+    const nameInput = document.getElementById("reg-name");
+    const mobileInput = document.getElementById("reg-mobile");
+    const villageInput = document.getElementById("reg-village");
+
+    const nameVal = (nameInput.value || "").trim();
+    const mobile10 = extractMobile10(mobileInput.value);
+    const cc = document.getElementById("reg-country-code").value || "+91";
+    const villageVal = (villageInput.value || "").trim();
+
+    if (!nameVal) {
+      showAuthError(t("err_name_required"));
+      nameInput.focus();
+      return;
+    }
+    if (mobile10.length !== 10) {
+      showAuthError(t("err_mobile_invalid"));
+      mobileInput.focus();
+      return;
+    }
+
+    const btn = document.getElementById("btn-login");
+    btn.disabled = true;
+    btn.textContent = t("logging_in_btn");
+
+    try {
+      const resp = await apiPost("/api/auth/login", {
+        name: nameVal,
+        mobile: mobile10,
+        country_code: cc,
+        village: villageVal,
+        preferred_lang: state.lang,
+      });
+
+      state.farmer = resp.farmer;
+      if (resp.session_token) {
+        state.sessionToken = resp.session_token;
+        safeSetStorage("beejsutra_mobile_session", resp.session_token);
+      }
+      navigateTo("screen-home", false);
+      checkInitialLocationFlow();
+    } catch (err) {
+      showAuthError(err.message || "Sign in failed. Please try again.");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("login_btn");
+    }
+  }
+
+  async function logoutFarmer() {
+    try { await apiPost("/api/auth/logout", {}); } catch (_) {}
+    state.farmer = null;
+    state.sessionToken = "";
+    safeRemoveStorage("beejsutra_mobile_session");
+    state.history = [];
+    navigateTo("screen-auth", false);
+  }
+
+  /* ---- Location Permission & Open-Meteo Weather Recommendations ---- */
+  function checkInitialLocationFlow() {
+    if (!state.locationState && !safeGetStorage("beejsutra_loc_asked", "")) {
+      safeSetStorage("beejsutra_loc_asked", "1");
+      openLocationPrompt();
+    }
+  }
+
+  function openLocationPrompt(showManual = false) {
+    document.getElementById("loc-status-banner").style.display = "none";
+    document.getElementById("manual-loc-card").style.display = showManual ? "block" : "none";
+    const locInput = document.getElementById("manual-loc-input");
+    if (
+      locInput &&
+      !locInput.value.trim() &&
+      state.farmer &&
+      state.farmer.village &&
+      state.farmer.village !== "Registered Mobile User"
+    ) {
+      locInput.value = state.farmer.village;
+    }
+    if (showManual) searchManualLocations((locInput && locInput.value) || "");
+    navigateTo("screen-location");
+  }
+
+  function openRecommendationsScreen() {
+    if (!state.locationState) {
+      openLocationPrompt(false);
+      return;
+    }
+    navigateTo("screen-recommend");
+    const isStale = !state.weatherData || Date.now() - state.weatherFetchedAt > 300000;
+    if (isStale) {
+      loadWeatherRecommendations(state.locationState);
+    } else {
+      renderWeatherAndRecs();
+    }
+  }
+
+  function requestGPSLocation() {
+    const banner = document.getElementById("loc-status-banner");
+    banner.style.display = "block";
+    banner.className = "alert-box alert-info";
+    banner.textContent = t("detecting_gps");
+
+    if (!navigator.geolocation) {
+      banner.className = "alert-box alert-warn";
+      banner.textContent = t("gps_failed_note");
+      document.getElementById("manual-loc-card").style.display = "block";
+      searchManualLocations("");
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const loc = {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          location_name: "",
+          source: "gps",
+        };
+        state.locationState = loc;
+        safeSetStorage("beejsutra_last_loc", JSON.stringify(loc));
+        navigateTo("screen-recommend");
+        loadWeatherRecommendations(loc);
+      },
+      () => {
+        banner.className = "alert-box alert-warn";
+        banner.textContent = t("gps_failed_note");
+        document.getElementById("manual-loc-card").style.display = "block";
+        searchManualLocations("");
+      },
+      { enableHighAccuracy: false, timeout: 6000, maximumAge: 300000 }
+    );
+  }
+
+  async function searchManualLocations(query) {
+    const listEl = document.getElementById("loc-results-list");
+    listEl.innerHTML = "...";
+    try {
+      const res = await apiGet(`/api/locations/search?q=${encodeURIComponent(query || "")}`);
+      const results = res.results || [];
+      listEl.innerHTML = "";
+      if (!results.length) {
+        listEl.innerHTML = `<span class="m-sub">No matching village/district found. Try another spelling.</span>`;
+        return;
+      }
+      results.forEach((loc) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip-btn";
+        btn.textContent = loc.region ? `${loc.name}, ${loc.region}` : loc.name;
+        btn.addEventListener("click", () => {
+          const picked = {
+            latitude: loc.latitude,
+            longitude: loc.longitude,
+            location_name: loc.region ? `${loc.name}, ${loc.region}, ${loc.country || "India"}` : loc.name,
+            source: "manual",
+          };
+          state.locationState = picked;
+          safeSetStorage("beejsutra_last_loc", JSON.stringify(picked));
+          navigateTo("screen-recommend");
+          loadWeatherRecommendations(picked);
+        });
+        listEl.appendChild(btn);
+      });
+    } catch (err) {
+      listEl.innerHTML = `<span class="m-sub">${err.message}</span>`;
+    }
+  }
+
+  async function loadWeatherRecommendations(loc) {
+    document.getElementById("weather-loading-card").style.display = "block";
+    document.getElementById("weather-error-card").style.display = "none";
+    document.getElementById("weather-api-card").style.display = "none";
+    document.getElementById("recommendations-section").style.display = "none";
+
+    try {
+      const res = await apiPost("/api/weather/recommend", {
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        location_name: loc.location_name || "",
+      });
+      state.weatherData = res.weather;
+      state.weatherFetchedAt = Date.now();
+      state.recommendations = res.recommendations || [];
+      state.isWeatherCached = false;
+      state.locationState = {
+        ...loc,
+        location_name: res.weather.location_name,
+      };
+      renderWeatherAndRecs();
+    } catch (err) {
+      document.getElementById("weather-loading-card").style.display = "none";
+      const payload = err.payload || {};
+      if (payload.last_successful_weather) {
+        state.weatherData = payload.last_successful_weather;
+        state.recommendations = payload.recommendations || [];
+        state.isWeatherCached = true;
+        renderWeatherAndRecs();
+      } else {
+        document.getElementById("weather-error-card").style.display = "block";
+      }
+    }
+  }
+
+  function renderWeatherAndRecs() {
+    document.getElementById("weather-loading-card").style.display = "none";
+    const w = state.weatherData;
+    if (!w) {
+      document.getElementById("weather-error-card").style.display = "block";
+      return;
+    }
+
+    document.getElementById("weather-error-card").style.display = "none";
+    document.getElementById("weather-api-card").style.display = "block";
+    document.getElementById("recommendations-section").style.display = "block";
+
+    const cachedBanner = document.getElementById("weather-cached-banner");
+    if (state.isWeatherCached) {
+      cachedBanner.style.display = "block";
+      cachedBanner.textContent = t("weather_cached_warning").replace("{time}", w.last_updated.replace("T", " "));
+    } else {
+      cachedBanner.style.display = "none";
+    }
+
+    const curr = w.current;
+    document.getElementById("w-loc-name").textContent = w.location_name;
+    document.getElementById("w-coords").textContent = `${Number(w.latitude).toFixed(3)}°, ${Number(w.longitude).toFixed(3)}°`;
+    document.getElementById("w-temp").textContent = `${curr.temperature_c}°C`;
+    document.getElementById("w-condition").textContent = curr.condition_labels[state.lang] || curr.condition_labels.en;
+    document.getElementById("w-humidity").textContent = `${curr.humidity_percent}%`;
+    document.getElementById("w-rain").textContent = `${curr.precipitation_mm} mm`;
+    document.getElementById("w-wind").textContent = `${curr.wind_speed_kmh} km/h`;
+    document.getElementById("w-source").textContent = w.api_source;
+    const stationRow = document.getElementById("w-station-row");
+    if (stationRow && w.observation_station) {
+      stationRow.style.display = "block";
+      document.getElementById("w-station").textContent = w.observation_station;
+    } else if (stationRow) {
+      stationRow.style.display = "none";
+    }
+    document.getElementById("w-updated").textContent = w.last_updated.replace("T", " ");
+
+    const forecastGrid = document.getElementById("w-forecast-grid");
+    forecastGrid.innerHTML = (w.forecast || [])
+      .map((day) => {
+        const cond = day.condition_labels[state.lang] || day.condition_labels.en;
+        return `
+          <div class="forecast-day">
+            <div style="font-weight: 800; color: var(--forest);">${day.date.slice(5)}</div>
+            <div style="color: var(--text-muted); margin: 2px 0;">${cond}</div>
+            <div style="font-weight: 800;">${day.temp_min}°–${day.temp_max}°C</div>
+            <div style="color: var(--leaf); font-weight: 700;">${day.precipitation_sum}mm (${day.precipitation_probability_max}%)</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const recList = document.getElementById("rec-list");
+    recList.innerHTML = "";
+    state.recommendations.forEach((rec) => {
+      const card = document.createElement("div");
+      card.className = "rec-card";
+      const fullName = prefix500g(rec);
+      const saveRs = Math.max(0, (rec.market_organic_price || rec.price) - rec.price);
+      const saveText = t("save_rs_label").replace("{save}", saveRs);
+      const availText = t("packets_avail_label").replace("{qty}", rec.stock_qty);
+      const condText = rec.suitable_weather[state.lang] || rec.suitable_weather.en;
+      const whyText = rec.explanation[state.lang] || rec.explanation.en;
+
+      card.innerHTML = `
+        <div class="rec-card-top">
+          <img src="${rec.image}" alt="${fullName}" />
+          <div style="flex: 1; min-width: 0;">
+            <div class="rec-title">${fullName}</div>
+            <div class="rec-price-row">
+              <span class="rec-price">₹${rec.price}</span>
+              <span class="rec-save-pill">${saveText}</span>
+            </div>
+            <div class="rec-stock">${availText}</div>
+          </div>
+        </div>
+        <div class="rec-weather-box">
+          <div><strong>${t("suitable_weather_label")}</strong> ${condText}</div>
+          <div style="margin-top: 4px;"><strong>${t("why_recommended_label")}</strong> ${whyText}</div>
+        </div>
+        <div class="rec-card-actions">
+          <button type="button" class="btn-secondary btn-rec-detail">${t("view_details_btn")}</button>
+          <button type="button" class="btn-primary btn-rec-add" style="min-height: 44px;">${t("add_to_cart_btn")}</button>
+        </div>
+      `;
+      card.querySelector(".btn-rec-detail").addEventListener("click", () => openSeedDetail(rec.id));
+      card.querySelector(".btn-rec-add").addEventListener("click", () => {
+        addItemsToCart([{ seed_id: rec.id, quantity: 1 }]);
+        showToast(t("added_to_cart_toast").replace("{item}", fullName));
+      });
+      recList.appendChild(card);
+    });
+  }
+
+  function speakWeatherAloud() {
+    if (!state.weatherData) return;
+    const w = state.weatherData;
+    const c = w.current;
+    const cond = c.condition_labels[state.lang] || c.condition_labels.en;
+    const msg =
+      state.lang === "hi"
+        ? `${w.location_name} में तापमान ${c.temperature_c} डिग्री, मौसम ${cond}, नमी ${c.humidity_percent} प्रतिशत, और बारिश ${c.precipitation_mm} मिलीमीटर है।`
+        : state.lang === "gu"
+        ? `${w.location_name} માં તાપમાન ${c.temperature_c} ડિગ્રી, હવામાન ${cond}, ભેજ ${c.humidity_percent} ટકા અને વરસાદ ${c.precipitation_mm} મિલીમીટર છે.`
+        : `Weather for ${w.location_name}: ${c.temperature_c} degrees Celsius, ${cond}, humidity ${c.humidity_percent} percent, rainfall ${c.precipitation_mm} millimeters.`;
+    speakText(msg, state.lang);
+  }
+
+  function speakRecommendationsAloud() {
+    if (!state.recommendations.length) return;
+    const topNames = state.recommendations.slice(0, 3).map((r) => prefix500g(r)).join(", ");
+    const msg =
+      state.lang === "hi"
+        ? `आपके मौसम के अनुसार शीर्ष बीज हैं: ${topNames}।`
+        : state.lang === "gu"
+        ? `તમારા હવામાન મુજબ મુખ્ય બિયારણ છે: ${topNames}.`
+        : `Top recommended seeds for your local weather are: ${topNames}.`;
+    speakText(msg, state.lang);
+  }
+
+  /* ---- Buy Seeds & Seed Details ---- */
+  function openBuySeeds(category = null) {
+    if (category) {
+      state.selectedCategory = category;
+      document.querySelectorAll("#category-tabs .cat-pill").forEach((c) => {
+        c.classList.toggle("active", c.getAttribute("data-cat") === category);
+      });
+    }
+    renderCatalog();
+    navigateTo("screen-buy-seeds");
+  }
+
+  function renderCatalog() {
+    const grid = document.getElementById("catalog-grid");
+    grid.innerHTML = "";
+    const filtered =
+      state.selectedCategory === "all"
+        ? state.seeds
+        : state.seeds.filter((s) => s.category === state.selectedCategory);
+
+    filtered.forEach((seed) => {
+      const fullName = prefix500g(seed);
+      const inStock = seed.availability === "in_stock";
+      const saveRs = Math.max(0, seed.market_organic_price - seed.price);
+      const card = document.createElement("div");
+      card.className = "seed-tile";
+      card.innerHTML = `
+        <img src="${seed.image}" alt="${fullName}" loading="lazy" />
+        <span class="stock-badge ${inStock ? "stock-in" : "stock-low"}">${inStock ? t("in_stock") : t("low_stock")} (${seed.stock_qty})</span>
+        <div class="seed-tile-name">${fullName}</div>
+        <div class="seed-tile-price">₹${seed.price}</div>
+        <div class="seed-tile-org"><span style="text-decoration: line-through;">₹${seed.market_organic_price}</span> &bull; <strong style="color: var(--success);">${t("save_rs_label").replace("{save}", saveRs)}</strong></div>
+        <button type="button" class="btn-primary btn-tile-add" style="min-height: 40px; font-size: 0.86rem; padding: 8px;">${t("add_to_cart_btn")}</button>
+      `;
+      card.querySelector("img").addEventListener("click", () => openSeedDetail(seed.id));
+      card.querySelector(".seed-tile-name").addEventListener("click", () => openSeedDetail(seed.id));
+      card.querySelector(".btn-tile-add").addEventListener("click", () => {
+        addItemsToCart([{ seed_id: seed.id, quantity: 1 }]);
+        showToast(t("added_to_cart_toast").replace("{item}", fullName));
+      });
+      grid.appendChild(card);
+    });
+  }
+
+  function openSeedDetail(seedId) {
+    const seed = state.seeds.find((s) => s.id === seedId);
+    if (!seed) return;
+    state.detailSeed = seed;
+    const fullName = prefix500g(seed);
+    const saveRs = Math.max(0, seed.market_organic_price - seed.price);
+
+    document.getElementById("detail-title").textContent = fullName;
+    document.getElementById("detail-img").src = seed.image;
+    document.getElementById("detail-price").textContent = `₹${seed.price}`;
+    document.getElementById("detail-org-compare").textContent = `${t("organic_market_label")} ₹${seed.market_organic_price} (${t("save_rs_label").replace("{save}", saveRs)})`;
+    document.getElementById("detail-stock").textContent = t("packets_avail_label").replace("{qty}", seed.stock_qty);
+    document.getElementById("detail-weather").textContent =
+      seed.weather_profile.conditions[state.lang] || seed.weather_profile.conditions.en;
+    document.getElementById("detail-harvest").textContent = `₹${seed.harvest_rate_per_kg} ${t("per_kg")} (${t("mandi_ref_label")}: ₹${seed.mandi_reference_rate}${t("per_kg")})`;
+
+    document.getElementById("seed-detail-modal").classList.add("open");
+  }
+
+  function closeSeedDetail() {
+    document.getElementById("seed-detail-modal").classList.remove("open");
+  }
+
+  /* ---- Multi-Item Cart & Checkout ---- */
+  function addItemsToCart(itemsList) {
+    (itemsList || []).forEach((entry) => {
+      const s = state.seeds.find((x) => x.id === entry.seed_id);
+      if (!s) return;
+      const qty = Math.max(1, Number(entry.quantity) || 1);
+      const existing = state.cart.find((c) => c.seed.id === s.id);
+      if (existing) existing.quantity = Math.min(100, existing.quantity + qty);
+      else state.cart.push({ seed: s, quantity: Math.min(100, qty) });
+    });
+    saveCart();
+    updateHeaderUI();
+  }
+
+  function clearCart() {
+    state.cart = [];
+    saveCart();
+    updateHeaderUI();
+    if (state.currentScreen === "screen-checkout") renderCheckout();
+  }
+
+  function openCheckout() {
+    renderCheckout();
+    navigateTo("screen-checkout");
+  }
+
+  function renderCheckout() {
+    const listEl = document.getElementById("cart-items-list");
+    listEl.innerHTML = "";
+    let grandTotal = 0;
+
+    if (!state.cart.length) {
+      listEl.innerHTML = `<div class="alert-box alert-info" style="text-align: center;">${t("empty_cart_msg")}</div>`;
+      document.getElementById("checkout-total").textContent = "₹0";
+      document.getElementById("btn-confirm-order").disabled = true;
+      return;
+    }
+
+    document.getElementById("btn-confirm-order").disabled = false;
+    state.cart.forEach((entry, idx) => {
+      const fullName = prefix500g(entry.seed);
+      const sub = entry.seed.price * entry.quantity;
+      grandTotal += sub;
+      const row = document.createElement("div");
+      row.className = "cart-row";
+      row.innerHTML = `
+        <img src="${entry.seed.image}" alt="${fullName}" />
+        <div style="flex: 1; min-width: 0;">
+          <div style="font-weight: 800; font-size: 0.9rem; color: var(--forest);">${fullName}</div>
+          <div style="font-size: 0.8rem; color: var(--text-muted);">₹${entry.seed.price} &times; ${entry.quantity} = <strong>₹${sub}</strong></div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <button type="button" class="qty-mini-btn btn-dec">-</button>
+          <span style="font-weight: 800; min-width: 18px; text-align: center;">${entry.quantity}</span>
+          <button type="button" class="qty-mini-btn btn-inc">+</button>
+        </div>
+      `;
+      row.querySelector(".btn-dec").addEventListener("click", () => {
+        if (entry.quantity > 1) entry.quantity -= 1;
+        else state.cart.splice(idx, 1);
+        saveCart();
+        updateHeaderUI();
+        renderCheckout();
+      });
+      row.querySelector(".btn-inc").addEventListener("click", () => {
+        entry.quantity = Math.min(100, entry.quantity + 1);
+        saveCart();
+        updateHeaderUI();
+        renderCheckout();
+      });
+      listEl.appendChild(row);
+    });
+
+    document.getElementById("checkout-total").textContent = `₹${grandTotal.toLocaleString("en-IN")}`;
+  }
+
+  async function confirmOrder() {
+    if (!state.cart.length) return;
+    try {
+      const res = await apiPost("/api/orders", {
+        items: state.cart.map((c) => ({ seed_id: c.seed.id, quantity: c.quantity })),
+        payment_method: state.paymentMethod,
+        lang: state.lang,
+      });
+      const order = res.order;
+      state.lastOrder = order;
+      const lines = (order.items || [])
+        .map((it) => `${it.seed_name} &times; ${it.quantity} = ₹${it.subtotal}`)
+        .join("<br/>");
+
+      document.getElementById("order-receipt-rows").innerHTML = `
+        <div class="receipt-row"><span>${t("receipt_order_id")}</span><strong>${order.order_id}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_farmer")}</span><strong>${order.farmer_name}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_items")}</span><strong style="text-align: right;">${lines}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_qty")}</span><strong>${order.quantity}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_payment")}</span><strong>${order.payment_method}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_total")}</span><strong>₹${order.total_amount.toLocaleString("en-IN")}</strong></div>
+      `;
+      clearCart();
+      navigateTo("screen-order-receipt", false);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  /* ---- Orders & Cancel/Return ---- */
+  async function openOrdersScreen(autoAction = null) {
+    try {
+      const res = await apiGet("/api/orders");
+      state.ordersList = res.orders || [];
+      renderOrdersList();
+      navigateTo("screen-orders");
+      if (autoAction === "cancel" || autoAction === "return") {
+        const target = state.ordersList.find((o) => o.status === "confirmed");
+        if (target) openOrderActionModal(target, autoAction);
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderOrdersList() {
+    const listEl = document.getElementById("orders-list");
+    listEl.innerHTML = "";
+    if (!state.ordersList.length) {
+      listEl.innerHTML = `<div class="alert-box alert-info" style="text-align: center;">${t("no_orders_msg")}</div>`;
+      return;
+    }
+
+    state.ordersList.forEach((order) => {
+      const stCls = order.status === "cancelled" ? "status-cancelled" : order.status === "returned" ? "status-returned" : "status-confirmed";
+      const stLbl = order.status === "cancelled" ? t("order_status_cancelled") : order.status === "returned" ? t("order_status_returned") : t("order_status_confirmed");
+      const itemsLine = (order.items || []).map((i) => `${i.seed_name} × ${i.quantity}`).join(", ") || order.seed_name;
+      const card = document.createElement("div");
+      card.className = "order-card";
+      card.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <strong style="color: var(--forest);">${order.order_id}</strong>
+          <span class="status-pill ${stCls}">${stLbl}</span>
+        </div>
+        <div style="font-weight: 700; font-size: 0.9rem; margin-bottom: 4px;">${itemsLine}</div>
+        <div style="font-size: 0.8rem; color: var(--text-muted);">₹${order.total_amount} • ${order.payment_method} • ${order.created_at.replace("T", " ")}</div>
+        ${order.action_reason ? `<div style="font-size: 0.8rem; color: #7D4427; font-weight: 700; margin-top: 4px;">${order.action_reason}</div>` : ""}
+        ${
+          order.status === "confirmed"
+            ? `<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px;">
+                 <button type="button" class="btn-danger-outline btn-cancel-ord">${t("cancel_order_btn")}</button>
+                 <button type="button" class="btn-warn-outline btn-ret-ord">${t("return_defective_btn")}</button>
+               </div>`
+            : ""
+        }
+      `;
+      if (order.status === "confirmed") {
+        card.querySelector(".btn-cancel-ord").addEventListener("click", () => openOrderActionModal(order, "cancel"));
+        card.querySelector(".btn-ret-ord").addEventListener("click", () => openOrderActionModal(order, "return"));
+      }
+      listEl.appendChild(card);
+    });
+  }
+
+  function openOrderActionModal(order, actionType) {
+    const isCancel = actionType === "cancel";
+    const reasons = isCancel ? t("cancel_reasons") : t("return_reasons");
+    state.pendingOrderAction = { orderId: order.order_id, actionType, reason: reasons[0] || "" };
+    document.getElementById("order-action-title").textContent = isCancel ? t("cancel_modal_title") : t("return_modal_title");
+    document.getElementById("order-action-summary").textContent = `${order.order_id} • ${order.seed_name}`;
+    document.getElementById("order-refund-value").textContent = `₹${order.total_amount}`;
+    document.getElementById("btn-submit-order-action").textContent = isCancel ? t("confirm_cancel_btn") : t("confirm_return_btn");
+    document.getElementById("order-reason-input").value = "";
+
+    const wrap = document.getElementById("order-reasons-wrap");
+    wrap.innerHTML = "";
+    reasons.forEach((r, idx) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `chip-btn ${idx === 0 ? "active" : ""}`;
+      chip.textContent = r;
+      chip.addEventListener("click", () => {
+        wrap.querySelectorAll(".chip-btn").forEach((c) => c.classList.remove("active"));
+        chip.classList.add("active");
+        state.pendingOrderAction.reason = r;
+      });
+      wrap.appendChild(chip);
+    });
+    document.getElementById("order-action-modal").classList.add("open");
+  }
+
+  function closeOrderActionModal() {
+    state.pendingOrderAction = null;
+    document.getElementById("order-action-modal").classList.remove("open");
+  }
+
+  async function submitOrderAction() {
+    if (!state.pendingOrderAction) return;
+    const { orderId, actionType, reason } = state.pendingOrderAction;
+    const custom = document.getElementById("order-reason-input").value.trim();
+    const endpoint = actionType === "cancel" ? "/api/orders/cancel" : "/api/orders/return";
+    try {
+      await apiPost(endpoint, { order_id: orderId, reason: custom || reason });
+      closeOrderActionModal();
+      showToast(actionType === "cancel" ? t("order_cancelled_toast") : t("order_returned_toast"));
+      openOrdersScreen(null);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  /* ---- Sell Crops ---- */
+  function openSellCrops() {
+    renderSellCrops();
+    navigateTo("screen-sell-crops");
+  }
+
+  function getSelectedSellCrop() {
+    return state.seeds.find((s) => s.id === state.sellCropId) || state.seeds[0];
+  }
+
+  function updateSellPayoutDisplay() {
+    const crop = getSelectedSellCrop();
+    if (!crop) return;
+    const rate = state.sellGrade === "B" ? Math.round(crop.harvest_rate_per_kg * 0.88 * 100) / 100 : crop.harvest_rate_per_kg;
+    const total = Math.round(rate * state.sellWeightKg);
+    const mandiTotal = Math.round(crop.mandi_reference_rate * state.sellWeightKg);
+    const extra = Math.max(0, total - mandiTotal);
+    const extraText = extra > 0 ? ` (${t("extra_vs_wholesaler").replace("{extra}", extra.toLocaleString("en-IN"))})` : "";
+    document.getElementById("sell-total-payout").textContent = `₹${total.toLocaleString("en-IN")}${extraText}`;
+  }
+
+  function renderSellCrops() {
+    const grid = document.getElementById("sell-crops-grid");
+    grid.innerHTML = "";
+    state.seeds.forEach((crop) => {
+      const name = crop.names[state.lang] || crop.names.en;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `sell-crop-card ${crop.id === state.sellCropId ? "active" : ""}`;
+      card.innerHTML = `
+        <img src="${crop.image}" alt="${name}" />
+        <div style="font-weight: 800; font-size: 0.82rem; color: var(--forest);">${name}</div>
+        <div style="font-size: 0.78rem; font-weight: 800; color: var(--success);">${t("beej_rate_label")}: ₹${crop.harvest_rate_per_kg}${t("per_kg")}</div>
+        <div style="font-size: 0.7rem; color: var(--text-muted); text-decoration: line-through;">${t("mandi_ref_label")}: ₹${crop.mandi_reference_rate}${t("per_kg")}</div>
+      `;
+      card.addEventListener("click", () => {
+        state.sellCropId = crop.id;
+        renderSellCrops();
+      });
+      grid.appendChild(card);
+    });
+
+    document.getElementById("sell-weight-input").value = state.sellWeightKg;
+    document.querySelectorAll(".weight-pill").forEach((p) => {
+      p.classList.toggle("active", Number(p.getAttribute("data-weight")) === Number(state.sellWeightKg));
+    });
+    document.querySelectorAll("[data-grade]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-grade") === state.sellGrade);
+    });
+    updateSellPayoutDisplay();
+  }
+
+  async function confirmCropSale() {
+    const crop = getSelectedSellCrop();
+    if (!crop) return;
+    try {
+      const res = await apiPost("/api/sales", {
+        crop_id: crop.id,
+        weight_kg: state.sellWeightKg,
+        quality_grade: state.sellGrade,
+        payout_method: state.sellPayoutMethod,
+        lang: state.lang,
+      });
+      const sale = res.sale;
+      document.getElementById("sale-receipt-rows").innerHTML = `
+        <div class="receipt-row"><span>${t("receipt_sale_id")}</span><strong>${sale.sale_id}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_farmer")}</span><strong>${sale.farmer_name}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_crop")}</span><strong>${sale.crop_name} (Grade ${sale.quality_grade})</strong></div>
+        <div class="receipt-row"><span>${t("receipt_weight")}</span><strong>${sale.weight_kg} kg</strong></div>
+        <div class="receipt-row"><span>${t("receipt_rate")}</span><strong>₹${sale.rate_per_kg} ${t("per_kg")}</strong></div>
+        <div class="receipt-row"><span>${t("receipt_payout")}</span><strong>₹${sale.total_payout.toLocaleString("en-IN")}</strong></div>
+      `;
+      navigateTo("screen-sale-receipt", false);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  /* ---- Voice Assistant (STT + TTS + Full App Navigation) ---- */
+  function openVoiceModal() {
+    document.getElementById("voice-modal").classList.add("open");
+    renderVoiceSamples();
+  }
+
+  function closeVoiceModal() {
+    stopListening(false);
+    document.getElementById("voice-modal").classList.remove("open");
+  }
+
+  function updateTtsButton() {
+    document.getElementById("btn-toggle-tts").textContent = state.ttsEnabled ? t("voice_sound_on") : t("voice_sound_off");
+  }
+
+  function speakText(text, lang) {
+    if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang === "hi" ? "hi-IN" : lang === "gu" ? "gu-IN" : "en-IN";
+      window.speechSynthesis.speak(u);
+    } catch (_) {}
+  }
+
+  function renderVoiceSamples() {
+    const wrap = document.getElementById("voice-samples-wrap");
+    wrap.innerHTML = "";
+    (t("voice_samples") || []).forEach((phrase) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn";
+      btn.textContent = `"${phrase}"`;
+      btn.addEventListener("click", () => handleVoiceUtterance(phrase));
+      wrap.appendChild(btn);
+    });
+  }
+
+  function speakCurrentScreenAloud() {
+    if (state.currentScreen === "screen-recommend" && state.weatherData) {
+      speakWeatherAloud();
+      return;
+    }
+    if (state.currentScreen === "screen-home") {
+      speakText(`${t("greeting_title").replace("{name}", state.farmer ? state.farmer.name : "")} ${t("action_buy_seeds")}, ${t("action_sell_crops")}, ${t("action_recommend")}`, state.lang);
+      return;
+    }
+    if (state.currentScreen === "screen-buy-seeds") {
+      speakText(`${t("buy_seeds_title")}. ${t("buy_seeds_subtitle")}`, state.lang);
+      return;
+    }
+    if (state.currentScreen === "screen-checkout") {
+      const total = document.getElementById("checkout-total").textContent;
+      speakText(`${t("checkout_title")}. ${t("total_amount_label")}: ${total}`, state.lang);
+      return;
+    }
+    if (state.currentScreen === "screen-sell-crops") {
+      const payout = document.getElementById("sell-total-payout").textContent;
+      speakText(`${t("sell_crops_title")}. ${t("estimated_payout_label")}: ${payout}`, state.lang);
+      return;
+    }
+    speakText(t("brand_title"), state.lang);
+  }
+
+  function handleContextualVoiceConfirm() {
+    if (document.getElementById("seed-detail-modal").classList.contains("open")) {
+      document.getElementById("btn-detail-add").click();
+      return;
+    }
+    if (document.getElementById("order-action-modal").classList.contains("open")) {
+      submitOrderAction();
+      return;
+    }
+    if (state.currentScreen === "screen-checkout" && state.cart.length) {
+      confirmOrder();
+      return;
+    }
+    if (state.currentScreen === "screen-sell-crops") {
+      confirmCropSale();
+      return;
+    }
+    if (state.currentScreen === "screen-location") {
+      requestGPSLocation();
+    }
+  }
+
+  function handleContextualVoiceCancel() {
+    if (document.getElementById("seed-detail-modal").classList.contains("open")) {
+      closeSeedDetail();
+      return;
+    }
+    if (document.getElementById("order-action-modal").classList.contains("open")) {
+      closeOrderActionModal();
+      return;
+    }
+    if (state.currentScreen === "screen-location") {
+      document.getElementById("manual-loc-card").style.display = "block";
+      searchManualLocations("");
+      return;
+    }
+    goBack();
+  }
+
+  async function handleVoiceUtterance(utterance) {
+    const clean = (utterance || "").trim();
+    if (!clean) return;
+    document.getElementById("voice-text-input").value = clean;
+    try {
+      const res = await apiPost("/api/voice/interpret", { utterance: clean, lang: state.lang });
+      const bubble = document.getElementById("voice-reply-bubble");
+      bubble.textContent = res.reply;
+      bubble.style.display = "block";
+      speakText(res.reply, res.language || state.lang);
+
+      const action = res.action || {};
+      if (action.language) setLanguage(action.language);
+      if (action.clear_cart) clearCart();
+      if (action.items && action.items.length) addItemsToCart(action.items);
+
+      if (action.read_aloud) {
+        speakCurrentScreenAloud();
+        return;
+      }
+      if (action.confirm_contextual) {
+        setTimeout(() => {
+          closeVoiceModal();
+          handleContextualVoiceConfirm();
+        }, 700);
+        return;
+      }
+      if (action.cancel_contextual) {
+        setTimeout(() => {
+          closeVoiceModal();
+          handleContextualVoiceCancel();
+        }, 700);
+        return;
+      }
+
+      if (!action.screen || action.screen === "stay") return;
+      if (!state.farmer) {
+        showToast(t("auth_subtitle"));
+        return;
+      }
+
+      setTimeout(() => {
+        closeVoiceModal();
+        if (action.screen === "home") navigateTo("screen-home");
+        else if (action.screen === "back") goBack();
+        else if (action.screen === "location") openLocationPrompt(false);
+        else if (action.screen === "recommend") {
+          openRecommendationsScreen();
+          if (action.read_weather) setTimeout(speakWeatherAloud, 900);
+          if (action.read_recommendations) setTimeout(speakRecommendationsAloud, 1200);
+        } else if (action.screen === "buy_seeds") {
+          openBuySeeds(action.category || "all");
+        } else if (action.screen === "seed_detail" && action.seed_id) {
+          openBuySeeds("all");
+          openSeedDetail(action.seed_id);
+        } else if (action.screen === "checkout") {
+          openCheckout();
+          if (action.confirm_order && state.cart.length) confirmOrder();
+        } else if (action.screen === "orders") {
+          openOrdersScreen(action.order_action || null);
+        } else if (action.screen === "sell_crops") {
+          if (action.crop_id) state.sellCropId = action.crop_id;
+          if (action.weight_kg) state.sellWeightKg = action.weight_kg;
+          if (action.quality_grade) state.sellGrade = action.quality_grade;
+          openSellCrops();
+          if (action.confirm_sale) confirmCropSale();
+        }
+      }, 950);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function stopListening(submitCaptured = false) {
+    if (state.silenceTimer) {
+      clearTimeout(state.silenceTimer);
+      state.silenceTimer = null;
+    }
+    const wasListening = state.isListening;
+    state.isListening = false;
+    if (state.recognition && wasListening) {
+      try { state.recognition.stop(); } catch (_) {}
+    }
+    document.getElementById("btn-voice-mic").classList.remove("listening");
+    document.getElementById("btn-voice-done").style.display = "none";
+    document.getElementById("voice-status-text").textContent = t("voice_ready");
+
+    if (submitCaptured) {
+      const captured = (document.getElementById("voice-text-input").value || state.latestTranscript || "").trim();
+      state.accumulatedFinal = "";
+      state.latestTranscript = "";
+      if (captured) handleVoiceUtterance(captured);
+    }
+  }
+
+  function spawnRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec || !state.isListening) return;
+    const rec = new SpeechRec();
+    rec.lang = state.lang === "hi" ? "hi-IN" : state.lang === "gu" ? "gu-IN" : "en-IN";
+    rec.continuous = true;
+    rec.interimResults = true;
+    state.recognition = rec;
+
+    rec.onresult = (event) => {
+      let sFinal = "";
+      let sInterim = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const chunk = (event.results[i][0] && event.results[i][0].transcript) || "";
+        if (event.results[i].isFinal) sFinal += chunk + " ";
+        else sInterim += chunk + " ";
+      }
+      const combined = `${state.accumulatedFinal} ${sFinal}${sInterim}`.replace(/\s+/g, " ").trim();
+      if (combined) {
+        state.latestTranscript = combined;
+        document.getElementById("voice-text-input").value = combined;
+        if (state.silenceTimer) clearTimeout(state.silenceTimer);
+        state.silenceTimer = setTimeout(() => { if (state.isListening) stopListening(true); }, 2800);
+      }
+    };
+
+    rec.onerror = (ev) => {
+      const code = (ev && ev.error) || "";
+      if ((code === "no-speech" || code === "aborted") && state.isListening) return;
+      stopListening(false);
+      document.getElementById("voice-status-text").textContent =
+        code === "not-allowed" ? t("voice_mic_denied") : t("voice_mic_unavailable");
+    };
+
+    rec.onend = () => {
+      if (!state.isListening) return;
+      if (state.latestTranscript) state.accumulatedFinal = state.latestTranscript;
+      if (state.restartAttempts < 6) {
+        state.restartAttempts += 1;
+        setTimeout(() => { if (state.isListening) spawnRecognition(); }, 120);
+      } else {
+        stopListening(Boolean(state.latestTranscript));
+      }
+    };
+
+    try { rec.start(); } catch (_) { stopListening(false); }
+  }
+
+  function toggleMicListening() {
+    if (state.isListening) {
+      stopListening(true);
+      return;
+    }
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      document.getElementById("voice-status-text").textContent = t("voice_mic_unavailable");
+      return;
+    }
+    state.isListening = true;
+    state.accumulatedFinal = "";
+    state.latestTranscript = "";
+    state.restartAttempts = 0;
+    document.getElementById("voice-text-input").value = "";
+    document.getElementById("btn-voice-mic").classList.add("listening");
+    document.getElementById("btn-voice-done").style.display = "inline-flex";
+    document.getElementById("voice-status-text").textContent = t("voice_listening");
+    spawnRecognition();
+  }
+
+  /* ---- PWA Installation ---- */
+  function setupPWA() {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      document.getElementById("btn-install-top").style.display = "inline-flex";
+      document.getElementById("install-banner").style.display = "flex";
+    });
+
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    if (isIos && !isStandalone) {
+      document.getElementById("install-banner").style.display = "flex";
+      document.getElementById("install-banner-sub").textContent = t("ios_install_hint");
+      document.getElementById("btn-install-banner").style.display = "none";
+    }
+  }
+
+  async function triggerInstall() {
+    if (!state.deferredInstallPrompt) return;
+    state.deferredInstallPrompt.prompt();
+    await state.deferredInstallPrompt.userChoice;
+    state.deferredInstallPrompt = null;
+    document.getElementById("btn-install-top").style.display = "none";
+    document.getElementById("install-banner").style.display = "none";
+  }
+
+  /* ---- Bind Events & Boot ---- */
+  function bindEvents() {
+    document.querySelectorAll(".lang-btn").forEach((b) =>
+      b.addEventListener("click", () => setLanguage(b.getAttribute("data-lang")))
+    );
+    document.getElementById("btn-back").addEventListener("click", goBack);
+    document.getElementById("btn-logout").addEventListener("click", logoutFarmer);
+    document.getElementById("btn-header-orders").addEventListener("click", () => openOrdersScreen(null));
+    document.getElementById("btn-header-cart").addEventListener("click", openCheckout);
+    document.getElementById("btn-install-top").addEventListener("click", triggerInstall);
+    document.getElementById("btn-install-banner").addEventListener("click", triggerInstall);
+
+    // Direct Sign-In (Zero OTP)
+    document.getElementById("auth-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      loginFarmer();
+    });
+
+    // Home 3 Primary Actions
+    document.getElementById("dash-buy-seeds").addEventListener("click", () => openBuySeeds());
+    document.getElementById("dash-sell-crops").addEventListener("click", openSellCrops);
+    document.getElementById("dash-recommend").addEventListener("click", openRecommendationsScreen);
+
+    // Bottom Navigation
+    document.querySelectorAll(".bnav-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dest = btn.getAttribute("data-nav");
+        if (dest === "screen-home") navigateTo("screen-home");
+        else if (dest === "screen-recommend") openRecommendationsScreen();
+        else if (dest === "screen-buy-seeds") openBuySeeds();
+        else if (dest === "screen-sell-crops") openSellCrops();
+      });
+    });
+
+    // Location & Weather
+    document.getElementById("btn-allow-gps").addEventListener("click", requestGPSLocation);
+    document.getElementById("btn-deny-manual").addEventListener("click", () => {
+      document.getElementById("manual-loc-card").style.display = "block";
+      searchManualLocations(document.getElementById("manual-loc-input").value || "");
+    });
+    document.getElementById("manual-loc-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      searchManualLocations(document.getElementById("manual-loc-input").value);
+    });
+    document.getElementById("btn-refresh-weather").addEventListener("click", () => {
+      if (state.locationState) loadWeatherRecommendations(state.locationState);
+      else openLocationPrompt(false);
+    });
+    document.getElementById("btn-change-loc").addEventListener("click", () => openLocationPrompt(false));
+    document.getElementById("btn-retry-weather").addEventListener("click", () => {
+      if (state.locationState) loadWeatherRecommendations(state.locationState);
+      else openLocationPrompt(false);
+    });
+    document.getElementById("btn-error-change-loc").addEventListener("click", () => openLocationPrompt(false));
+    document.getElementById("btn-read-weather").addEventListener("click", speakWeatherAloud);
+    document.getElementById("btn-read-recs").addEventListener("click", speakRecommendationsAloud);
+
+    // Catalog & Detail
+    document.querySelectorAll("#category-tabs .cat-pill").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll("#category-tabs .cat-pill").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        state.selectedCategory = tab.getAttribute("data-cat");
+        renderCatalog();
+      });
+    });
+    document.getElementById("btn-close-detail").addEventListener("click", closeSeedDetail);
+    document.getElementById("seed-detail-modal").addEventListener("click", (e) => {
+      if (e.target.id === "seed-detail-modal") closeSeedDetail();
+    });
+    document.getElementById("btn-detail-add").addEventListener("click", () => {
+      if (state.detailSeed) {
+        addItemsToCart([{ seed_id: state.detailSeed.id, quantity: 1 }]);
+        showToast(t("added_to_cart_toast").replace("{item}", prefix500g(state.detailSeed)));
+        closeSeedDetail();
+      }
+    });
+
+    // Cart & Orders
+    document.getElementById("btn-clear-cart").addEventListener("click", clearCart);
+    document.getElementById("btn-add-more-seeds").addEventListener("click", () => openBuySeeds("all"));
+    document.querySelectorAll("#screen-checkout [data-pay]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#screen-checkout [data-pay]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.paymentMethod = btn.getAttribute("data-pay");
+      });
+    });
+    document.getElementById("btn-confirm-order").addEventListener("click", confirmOrder);
+    document.getElementById("btn-order-home").addEventListener("click", () => navigateTo("screen-home", false));
+    document.getElementById("btn-cancel-latest-order").addEventListener("click", () => {
+      if (state.lastOrder) openOrdersScreen(null).then(() => openOrderActionModal(state.lastOrder, "cancel"));
+      else openOrdersScreen("cancel");
+    });
+    document.getElementById("btn-close-order-action").addEventListener("click", closeOrderActionModal);
+    document.getElementById("btn-submit-order-action").addEventListener("click", submitOrderAction);
+
+    // Sell Crops
+    document.querySelectorAll(".weight-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        state.sellWeightKg = Number(pill.getAttribute("data-weight"));
+        renderSellCrops();
+      });
+    });
+    document.getElementById("sell-weight-input").addEventListener("input", (e) => {
+      const val = Number(e.target.value);
+      state.sellWeightKg = val > 0 ? val : 1;
+      updateSellPayoutDisplay();
+    });
+    document.querySelectorAll("[data-grade]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.sellGrade = btn.getAttribute("data-grade");
+        renderSellCrops();
+      });
+    });
+    document.querySelectorAll("[data-payout]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-payout]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.sellPayoutMethod = btn.getAttribute("data-payout");
+      });
+    });
+    document.getElementById("btn-confirm-sale").addEventListener("click", confirmCropSale);
+    document.getElementById("btn-sale-home").addEventListener("click", () => navigateTo("screen-home", false));
+
+    // Voice Assistant
+    document.getElementById("btn-open-voice").addEventListener("click", openVoiceModal);
+    document.getElementById("btn-close-voice").addEventListener("click", closeVoiceModal);
+    document.getElementById("voice-modal").addEventListener("click", (e) => {
+      if (e.target.id === "voice-modal") closeVoiceModal();
+    });
+    document.getElementById("btn-voice-mic").addEventListener("click", toggleMicListening);
+    document.getElementById("btn-voice-done").addEventListener("click", () => stopListening(true));
+    document.getElementById("btn-toggle-tts").addEventListener("click", () => {
+      state.ttsEnabled = !state.ttsEnabled;
+      updateTtsButton();
+    });
+    document.getElementById("voice-text-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (state.isListening) stopListening(true);
+      else handleVoiceUtterance(document.getElementById("voice-text-input").value);
+    });
+  }
+
+  async function init() {
+    setupPWA();
+    bindEvents();
+
+    try {
+      const savedLoc = safeGetStorage("beejsutra_last_loc", "");
+      if (savedLoc) state.locationState = JSON.parse(savedLoc);
+    } catch (_) {}
+
+    try {
+      const [meRes, seedsRes] = await Promise.all([
+        apiGet("/api/auth/me"),
+        apiGet("/api/seeds"),
+      ]);
+      state.seeds = seedsRes.seeds || [];
+      restoreCartFromStorage();
+
+      if (meRes.authenticated && meRes.farmer) {
+        state.farmer = meRes.farmer;
+        navigateTo("screen-home", false);
+        checkInitialLocationFlow();
+      } else {
+        navigateTo("screen-auth", false);
+      }
+    } catch (err) {
+      showToast("Unable to connect to BeejSutra Mobile server.");
+      navigateTo("screen-auth", false);
+    }
+
+    applyTranslations();
+    setTimeout(() => {
+      const splash = document.getElementById("splash-overlay");
+      if (splash) splash.classList.add("hidden");
+    }, 550);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

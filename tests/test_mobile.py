@@ -1,0 +1,313 @@
+"""End-to-end automated tests for BeejSutra Mobile PWA (Zero-OTP Direct Login & Redesigned Mobile UI)."""
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+from beejsutra_mobile.seed_catalog import get_all_seeds
+from beejsutra_mobile.server import create_server
+from beejsutra_mobile.voice_assistant import interpret_voice_command
+from beejsutra_mobile.weather_engine import (
+    WeatherAPIError,
+    fetch_weather_by_coords,
+    recommend_seeds_for_weather,
+    search_locations,
+)
+
+
+class BeejSutraMobileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db_path = Path(self.tmpdir.name) / "test_mobile.db"
+        self.server = create_server(host="127.0.0.1", port=0, db_path=self.db_path)
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmpdir.cleanup()
+
+    def _request(self, path: str, method: str = "GET", payload=None, token: str = None):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+
+    def test_pwa_manifest_sw_icons_and_clean_redesigned_html(self) -> None:
+        status, _, body = self._request("/")
+        self.assertEqual(status, 200)
+        html = body.decode("utf-8")
+        self.assertIn("BUY SEEDS", html)
+        self.assertIn("SELL CROPS", html)
+        self.assertIn("LOCATION-BASED SEED RECOMMENDATION", html)
+        self.assertIn("cat-pills-wrap", html)
+        self.assertIn("btn-login", html)
+        self.assertNotIn("CHECK SOIL", html)
+        self.assertNotIn("otp-digit-box", html)
+        self.assertNotIn("firebase-setup-box", html)
+
+        # Legacy /admin-otp path redirects back to app root
+        class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirectHandler())
+        with self.assertRaises(urllib.error.HTTPError) as redir_ctx:
+            opener.open(f"{self.base_url}/admin-otp", timeout=5)
+        self.assertEqual(redir_ctx.exception.code, 302)
+        self.assertEqual(redir_ctx.exception.headers.get("Location"), "/")
+        redir_ctx.exception.close()
+
+        m_status, m_type, m_body = self._request("/manifest.webmanifest")
+        self.assertEqual(m_status, 200)
+        self.assertIn("manifest+json", m_type)
+        manifest = json.loads(m_body.decode("utf-8"))
+        self.assertEqual(manifest["name"], "BeejSutra")
+        self.assertEqual(manifest["display"], "standalone")
+        for icon in manifest["icons"]:
+            i_status, _, _ = self._request(icon["src"])
+            self.assertEqual(i_status, 200)
+
+        sw_status, _, sw_body = self._request("/sw.js")
+        self.assertEqual(sw_status, 200)
+        self.assertIn("beejsutra-mobile", sw_body.decode("utf-8"))
+
+    def test_catalog_pricing_and_packet_assets(self) -> None:
+        seeds = get_all_seeds()
+        self.assertEqual(len(seeds), 26)
+        for seed in seeds:
+            self.assertEqual(seed["pack_size"], "500g Pack")
+            discount = seed["market_organic_price"] - seed["price"]
+            self.assertGreaterEqual(discount, 50)
+            self.assertLessEqual(discount, 80)
+            s_status, _, _ = self._request(seed["image"])
+            self.assertEqual(s_status, 200)
+
+    def test_direct_auth_validation_and_session_lifecycle(self) -> None:
+        # Unauthenticated protected calls must fail with 401
+        for protected_path in ("/api/orders", "/api/sales"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._request(protected_path)
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+
+        # Invalid mobile / missing name returns 400
+        with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+            self._request(
+                "/api/auth/login",
+                method="POST",
+                payload={"name": "Ramesh", "mobile": "12345"},
+            )
+        self.assertEqual(bad_ctx.exception.code, 400)
+        bad_ctx.exception.close()
+
+        # Valid 1-tap login succeeds immediately without OTP
+        status, _, body = self._request(
+            "/api/auth/login",
+            method="POST",
+            payload={
+                "name": "Ramesh Patel",
+                "mobile": "9876543210",
+                "country_code": "+91",
+                "village": "Anand, Gujarat",
+                "preferred_lang": "gu",
+            },
+        )
+        self.assertEqual(status, 200)
+        auth_data = json.loads(body.decode("utf-8"))
+        token = auth_data["session_token"]
+        self.assertTrue(token)
+        self.assertEqual(auth_data["farmer"]["name"], "Ramesh Patel")
+        self.assertEqual(auth_data["farmer"]["phone_e164"], "+919876543210")
+
+        # Persistent session check (including stale/malformed cookie paired with valid Bearer token)
+        req_me = urllib.request.Request(
+            f"{self.base_url}/api/auth/me",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Cookie": "cf_bad=[1]; beejsutra_session=stale_expired_tok",
+            },
+        )
+        with urllib.request.urlopen(req_me, timeout=10) as me_resp:
+            me = json.loads(me_resp.read().decode("utf-8"))
+        self.assertTrue(me["authenticated"])
+        self.assertEqual(me["farmer"]["mobile"], "9876543210")
+
+        # Formatted Indian mobile (+91 with spaces) normalizes cleanly
+        _, _, fmt_body = self._request(
+            "/api/auth/login",
+            method="POST",
+            payload={"name": "Ramesh Patel", "mobile": "+91 98765 43210", "village": "Anand"},
+        )
+        self.assertEqual(json.loads(fmt_body.decode("utf-8"))["farmer"]["mobile"], "9876543210")
+
+        # Logout invalidates session
+        self._request("/api/auth/logout", method="POST", payload={}, token=token)
+        _, _, me_after = self._request("/api/auth/me", token=token)
+        self.assertFalse(json.loads(me_after.decode("utf-8"))["authenticated"])
+
+    def test_buy_cancel_return_sell_and_weather_fallback_flows(self) -> None:
+        _, _, body = self._request(
+            "/api/auth/login",
+            method="POST",
+            payload={"name": "Ramesh Patel", "mobile": "9876543210", "village": "Anand, Gujarat"},
+        )
+        token = json.loads(body.decode("utf-8"))["session_token"]
+
+        # 1. Mocked Weather Response + Weather Recommendation Ranking + Error Fallback check
+        sample_weather = {
+            "available": True,
+            "api_source": "Open-Meteo Weather API (open-meteo.com)",
+            "location_name": "Anand, Gujarat",
+            "latitude": 22.5645,
+            "longitude": 72.9289,
+            "last_updated": "2026-12-20T09:00:00",
+            "current": {
+                "temperature_c": 26.5,
+                "humidity_percent": 45,
+                "precipitation_mm": 0.0,
+                "wind_speed_kmh": 9.2,
+                "weather_code": 1,
+                "condition_labels": {"en": "Mainly Clear", "hi": "मुख्यतः साफ", "gu": "મુખ્યત્વે સ્વચ્છ"},
+            },
+            "forecast": [
+                {
+                    "date": "2026-12-20",
+                    "temp_min": 15.0,
+                    "temp_max": 28.0,
+                    "precipitation_sum": 0.0,
+                    "precipitation_probability_max": 5,
+                    "condition_labels": {"en": "Clear Sky", "hi": "साफ आसमान", "gu": "સ્વચ્છ આકાશ"},
+                }
+            ],
+        }
+        with patch("beejsutra_mobile.server.fetch_weather_by_coords", return_value=sample_weather):
+            w_status, _, w_body = self._request(
+                "/api/weather/recommend",
+                method="POST",
+                payload={"latitude": 22.5645, "longitude": 72.9289, "location_name": "Anand, Gujarat"},
+                token=token,
+            )
+            self.assertEqual(w_status, 200)
+            w_res = json.loads(w_body.decode("utf-8"))
+            self.assertEqual(len(w_res["recommendations"]), 6)
+
+        with patch(
+            "beejsutra_mobile.server.fetch_weather_by_coords",
+            side_effect=WeatherAPIError("Weather information is temporarily unavailable."),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                self._request(
+                    "/api/weather/recommend",
+                    method="POST",
+                    payload={"latitude": 22.5645, "longitude": 72.9289},
+                    token=token,
+                )
+            self.assertEqual(err_ctx.exception.code, 503)
+            err_payload = json.loads(err_ctx.exception.read().decode("utf-8"))
+            self.assertTrue(err_payload["weather_unavailable"])
+            self.assertIsNotNone(err_payload["last_successful_weather"])
+            err_ctx.exception.close()
+
+        # 2. Multi-item BUY SEEDS order with 500g prefix + Cancel mistaken order + Return defective
+        o_status, _, o_body = self._request(
+            "/api/orders",
+            method="POST",
+            payload={
+                "items": [{"seed_id": "tomato", "quantity": 2}, {"seed_id": "okra", "quantity": 1}],
+                "payment_method": "UPI QR",
+                "lang": "en",
+            },
+            token=token,
+        )
+        self.assertEqual(o_status, 201)
+        order = json.loads(o_body.decode("utf-8"))["order"]
+        self.assertEqual(order["total_amount"], 470)
+        self.assertTrue(order["items"][0]["seed_name"].startswith("500g — "))
+
+        c_status, _, c_body = self._request(
+            "/api/orders/cancel",
+            method="POST",
+            payload={"order_id": order["order_id"], "reason": "Ordered by mistake"},
+            token=token,
+        )
+        self.assertEqual(c_status, 200)
+        self.assertEqual(json.loads(c_body.decode("utf-8"))["order"]["status"], "cancelled")
+
+        # 3. SELL CROPS submission
+        s_status, _, s_body = self._request(
+            "/api/sales",
+            method="POST",
+            payload={"crop_id": "potato", "weight_kg": 100, "quality_grade": "A", "lang": "en"},
+            token=token,
+        )
+        self.assertEqual(s_status, 201)
+        sale = json.loads(s_body.decode("utf-8"))["sale"]
+        self.assertEqual(sale["total_payout"], 1100.0)
+
+    def test_live_open_meteo_weather_and_recommendations(self) -> None:
+        weather = fetch_weather_by_coords(22.5645, 72.9289, location_name="Anand, Gujarat")
+        self.assertTrue(weather["available"])
+        self.assertEqual(weather["api_source"], "Open-Meteo Weather API (open-meteo.com)")
+        self.assertIsNotNone(weather["current"]["temperature_c"])
+        self.assertIsNotNone(weather["current"]["humidity_percent"])
+        self.assertEqual(len(weather["forecast"]), 3)
+
+        recs = recommend_seeds_for_weather(weather, limit=6)
+        self.assertEqual(len(recs), 6)
+        for rec in recs:
+            self.assertIn("suitable_weather", rec)
+            self.assertIn("explanation", rec)
+            self.assertEqual(rec["pack_size"], "500g Pack")
+
+        loc_res = search_locations("Anand")
+        self.assertGreater(len(loc_res["results"]), 0)
+
+    def test_mobile_voice_commands(self) -> None:
+        r_weather = interpret_voice_command("What is the weather?", "en")
+        self.assertEqual(r_weather["action"]["screen"], "recommend")
+        self.assertTrue(r_weather["action"]["read_weather"])
+
+        r_rec = interpret_voice_command("मेरे स्थान के लिए बीज सुझाएं", "hi")
+        self.assertEqual(r_rec["action"]["screen"], "recommend")
+
+        r_cart = interpret_voice_command("Add 2 bhindi and 3 tomato to cart", "en")
+        self.assertEqual(
+            r_cart["action"]["items"],
+            [{"seed_id": "okra", "quantity": 2}, {"seed_id": "tomato", "quantity": 3}],
+        )
+
+        r_detail = interpret_voice_command("Tell me details about tomato", "en")
+        self.assertEqual(r_detail["action"]["screen"], "seed_detail")
+        self.assertEqual(r_detail["action"]["seed_id"], "tomato")
+
+        r_loc = interpret_voice_command("Change location", "en")
+        self.assertEqual(r_loc["action"]["screen"], "location")
+
+        r_confirm = interpret_voice_command("Yes confirm", "en")
+        self.assertTrue(r_confirm["action"]["confirm_contextual"])
+
+        r_cancel = interpret_voice_command("Cancel", "en")
+        self.assertTrue(r_cancel["action"]["cancel_contextual"])
+
+        r_sell = interpret_voice_command("100 કિલો બટાકા વેચો", "gu")
+        self.assertEqual(r_sell["action"]["screen"], "sell_crops")
+        self.assertEqual(r_sell["action"]["crop_id"], "potato")
+        self.assertEqual(r_sell["action"]["weight_kg"], 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1 @@
+# BeejSutra Mobile uses pure Python 3.12+ standard library modules only.

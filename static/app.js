@@ -28,8 +28,12 @@
     if (Array.isArray(parsedCart)) initialCart = parsedCart;
   } catch (_) {}
 
+  const initialLang = safeGetStorage("beejsutra_lang", "en");
   const state = {
-    lang: safeGetStorage("beejsutra_lang", "en"),
+    lang: initialLang,
+    voiceLang: safeGetStorage("beejsutra_voice_lang", "") || initialLang,
+    voiceMode: safeGetStorage("beejsutra_voice_mode", "auto"),
+    voiceActiveEngine: "live",
     sessionToken: safeGetStorage("beejsutra_mobile_session", ""),
     currentScreen: "screen-auth",
     history: [],
@@ -43,7 +47,7 @@
     recommendations: [],
     isWeatherCached: false,
     cart: initialCart,
-    paymentMethod: "UPI QR",
+    paymentMethod: "QR Code",
     lastOrder: null,
     ordersList: [],
     pendingOrderAction: null,
@@ -57,7 +61,16 @@
     accumulatedFinal: "",
     latestTranscript: "",
     silenceTimer: null,
+    stopFlushTimer: null,
+    pendingSubmitOnEnd: false,
     restartAttempts: 0,
+    micStream: null,
+    audioCtx: null,
+    processorNode: null,
+    sampleRate: 44100,
+    pcmChunks: [],
+    speechDetected: false,
+    lastLoudTime: 0,
     deferredInstallPrompt: null,
   };
 
@@ -150,6 +163,7 @@
     });
     updateHeaderUI();
     renderVoiceSamples();
+    renderVoiceSettings();
     updateTtsButton();
 
     if (state.currentScreen === "screen-recommend") renderWeatherAndRecs();
@@ -162,8 +176,11 @@
   function setLanguage(lang) {
     if (!["en", "hi", "gu"].includes(lang)) return;
     state.lang = lang;
+    state.voiceLang = lang;
     safeSetStorage("beejsutra_lang", lang);
+    safeSetStorage("beejsutra_voice_lang", lang);
     applyTranslations();
+    renderVoiceSettings();
   }
 
   /* ---- Navigation ---- */
@@ -660,6 +677,39 @@
     navigateTo("screen-checkout");
   }
 
+  function updateCheckoutPaymentDisplay(grandTotal) {
+    document.querySelectorAll("#checkout-pay-grid [data-pay]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-pay") === state.paymentMethod);
+    });
+    const qrBox = document.getElementById("qr-payment-box");
+    const cashBox = document.getElementById("cash-payment-box");
+    if (!qrBox || !cashBox) return;
+
+    if (!state.cart.length || grandTotal <= 0) {
+      qrBox.style.display = "none";
+      cashBox.style.display = "none";
+      return;
+    }
+
+    if (state.paymentMethod === "QR Code") {
+      qrBox.style.display = "flex";
+      cashBox.style.display = "none";
+      const qrImg = document.getElementById("qr-payment-img");
+      if (qrImg) qrImg.src = `/api/payment/qr?amount=${encodeURIComponent(grandTotal)}`;
+      const qrAmt = document.getElementById("qr-pay-amount");
+      if (qrAmt) qrAmt.textContent = `₹${grandTotal.toLocaleString("en-IN")}`;
+      const upiLink = document.getElementById("btn-open-upi");
+      if (upiLink) {
+        upiLink.href = `upi://pay?pa=beejsutra@upi&pn=BeejSutra%20Seeds&am=${encodeURIComponent(grandTotal)}&cu=INR&tn=BeejSutra%20Seed%20Order`;
+      }
+    } else {
+      qrBox.style.display = "none";
+      cashBox.style.display = "block";
+      const cashDesc = document.getElementById("cash-pay-desc");
+      if (cashDesc) cashDesc.textContent = t("cash_pay_note").replace("{amount}", grandTotal.toLocaleString("en-IN"));
+    }
+  }
+
   function renderCheckout() {
     const listEl = document.getElementById("cart-items-list");
     listEl.innerHTML = "";
@@ -669,6 +719,7 @@
       listEl.innerHTML = `<div class="alert-box alert-info" style="text-align: center;">${t("empty_cart_msg")}</div>`;
       document.getElementById("checkout-total").textContent = "₹0";
       document.getElementById("btn-confirm-order").disabled = true;
+      updateCheckoutPaymentDisplay(0);
       return;
     }
 
@@ -708,6 +759,7 @@
     });
 
     document.getElementById("checkout-total").textContent = `₹${grandTotal.toLocaleString("en-IN")}`;
+    updateCheckoutPaymentDisplay(grandTotal);
   }
 
   async function confirmOrder() {
@@ -919,10 +971,45 @@
     }
   }
 
-  /* ---- Voice Assistant (STT + TTS + Full App Navigation) ---- */
+  /* ---- Voice Assistant (Smart Auto + 3x Low-Voice Boost + Multilingual STT & TTS) ---- */
+  function renderVoiceSettings() {
+    document.querySelectorAll("#voice-lang-pills .vset-pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-vlang") === state.voiceLang);
+    });
+    document.querySelectorAll("#voice-mode-pills .vset-pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-vmode") === state.voiceMode);
+    });
+  }
+
+  function setVoiceLanguage(vlang) {
+    if (!["en", "hi", "gu"].includes(vlang)) return;
+    state.voiceLang = vlang;
+    safeSetStorage("beejsutra_voice_lang", vlang);
+    renderVoiceSettings();
+    if (state.isListening) {
+      stopListening(false);
+      setTimeout(startListeningFlow, 150);
+    }
+  }
+
+  function setVoiceModeSetting(vmode) {
+    if (!["auto", "boost"].includes(vmode)) return;
+    state.voiceMode = vmode;
+    safeSetStorage("beejsutra_voice_mode", vmode);
+    renderVoiceSettings();
+    if (state.isListening) {
+      stopListening(false);
+      setTimeout(startListeningFlow, 150);
+    }
+  }
+
   function openVoiceModal() {
     document.getElementById("voice-modal").classList.add("open");
+    document.getElementById("voice-status-text").textContent = t("voice_ready");
     renderVoiceSamples();
+    renderVoiceSettings();
+    const boostBtn = document.getElementById("btn-voice-switch-boost");
+    if (boostBtn) boostBtn.style.display = "none";
   }
 
   function closeVoiceModal() {
@@ -1027,71 +1114,211 @@
     if (!clean) return;
     document.getElementById("voice-text-input").value = clean;
     try {
-      const res = await apiPost("/api/voice/interpret", { utterance: clean, lang: state.lang });
-      const bubble = document.getElementById("voice-reply-bubble");
-      bubble.textContent = res.reply;
-      bubble.style.display = "block";
-      speakText(res.reply, res.language || state.lang);
-
-      const action = res.action || {};
-      if (action.language) setLanguage(action.language);
-      if (action.clear_cart) clearCart();
-      if (action.items && action.items.length) addItemsToCart(action.items);
-
-      if (action.read_aloud) {
-        speakCurrentScreenAloud();
-        return;
-      }
-      if (action.confirm_contextual) {
-        setTimeout(() => {
-          closeVoiceModal();
-          handleContextualVoiceConfirm();
-        }, 700);
-        return;
-      }
-      if (action.cancel_contextual) {
-        setTimeout(() => {
-          closeVoiceModal();
-          handleContextualVoiceCancel();
-        }, 700);
-        return;
-      }
-
-      if (!action.screen || action.screen === "stay") return;
-      if (!state.farmer) {
-        showToast(t("auth_subtitle"));
-        return;
-      }
-
-      setTimeout(() => {
-        closeVoiceModal();
-        if (action.screen === "home") navigateTo("screen-home");
-        else if (action.screen === "back") goBack();
-        else if (action.screen === "location") openLocationPrompt(false);
-        else if (action.screen === "recommend") {
-          openRecommendationsScreen();
-          if (action.read_weather) setTimeout(speakWeatherAloud, 900);
-          if (action.read_recommendations) setTimeout(speakRecommendationsAloud, 1200);
-        } else if (action.screen === "buy_seeds") {
-          openBuySeeds(action.category || "all");
-        } else if (action.screen === "seed_detail" && action.seed_id) {
-          openBuySeeds("all");
-          openSeedDetail(action.seed_id);
-        } else if (action.screen === "checkout") {
-          openCheckout();
-          if (action.confirm_order && state.cart.length) confirmOrder();
-        } else if (action.screen === "orders") {
-          openOrdersScreen(action.order_action || null);
-        } else if (action.screen === "sell_crops") {
-          if (action.crop_id) state.sellCropId = action.crop_id;
-          if (action.weight_kg) state.sellWeightKg = action.weight_kg;
-          if (action.quality_grade) state.sellGrade = action.quality_grade;
-          openSellCrops();
-          if (action.confirm_sale) confirmCropSale();
-        }
-      }, 950);
+      const res = await apiPost("/api/voice/interpret", { utterance: clean, lang: state.voiceLang || state.lang });
+      await applyInterpretedVoiceResponse(res);
     } catch (err) {
       showToast(err.message);
+    }
+  }
+
+  async function applyInterpretedVoiceResponse(res) {
+    if (!res) return;
+    const bubble = document.getElementById("voice-reply-bubble");
+    if (res.reply) {
+      bubble.textContent = res.reply;
+      bubble.style.display = "block";
+      speakText(res.reply, res.language || state.voiceLang || state.lang);
+    }
+
+    const action = res.action || {};
+    if (action.language) setLanguage(action.language);
+    if (action.clear_cart) clearCart();
+    if (action.payment_method) state.paymentMethod = action.payment_method;
+    if (action.items && action.items.length) addItemsToCart(action.items);
+
+    if (action.read_aloud) {
+      speakCurrentScreenAloud();
+      return;
+    }
+    if (action.confirm_contextual) {
+      setTimeout(() => {
+        closeVoiceModal();
+        handleContextualVoiceConfirm();
+      }, 700);
+      return;
+    }
+    if (action.cancel_contextual) {
+      setTimeout(() => {
+        closeVoiceModal();
+        handleContextualVoiceCancel();
+      }, 700);
+      return;
+    }
+
+    if (!action.screen || action.screen === "stay") {
+      if (state.currentScreen === "screen-checkout") renderCheckout();
+      return;
+    }
+    if (!state.farmer) {
+      showToast(t("auth_subtitle"));
+      return;
+    }
+
+    setTimeout(() => {
+      closeVoiceModal();
+      if (action.screen === "home") navigateTo("screen-home");
+      else if (action.screen === "back") goBack();
+      else if (action.screen === "location") openLocationPrompt(false);
+      else if (action.screen === "recommend") {
+        openRecommendationsScreen();
+        if (action.read_weather) setTimeout(speakWeatherAloud, 900);
+        if (action.read_recommendations) setTimeout(speakRecommendationsAloud, 1200);
+      } else if (action.screen === "buy_seeds") {
+        openBuySeeds(action.category || "all");
+      } else if (action.screen === "seed_detail" && action.seed_id) {
+        openBuySeeds("all");
+        openSeedDetail(action.seed_id);
+      } else if (action.screen === "checkout") {
+        openCheckout();
+        if (action.confirm_order && state.cart.length) confirmOrder();
+      } else if (action.screen === "orders") {
+        openOrdersScreen(action.order_action || null);
+      } else if (action.screen === "sell_crops") {
+        if (action.crop_id) state.sellCropId = action.crop_id;
+        if (action.weight_kg) state.sellWeightKg = action.weight_kg;
+        if (action.quality_grade) state.sellGrade = action.quality_grade;
+        openSellCrops();
+        if (action.confirm_sale) confirmCropSale();
+      }
+    }, 950);
+  }
+
+  function setMicLevel(pct) {
+    const fill = document.getElementById("mic-level-fill");
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+
+  function downsampleTo16kWavBase64(chunks, inputSampleRate) {
+    let totalLen = 0;
+    chunks.forEach((c) => { totalLen += c.length; });
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    chunks.forEach((c) => {
+      merged.set(c, offset);
+      offset += c.length;
+    });
+
+    const targetRate = 16000;
+    const ratio = inputSampleRate / targetRate;
+    const outLen = Math.max(1, Math.floor(merged.length / ratio));
+    const pcm16 = new Int16Array(outLen);
+
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += merged[j];
+        count += 1;
+      }
+      const sample = Math.max(-1, Math.min(1, count ? sum / count : 0));
+      pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    }
+
+    const buffer = new ArrayBuffer(44 + pcm16.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (pos, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + pcm16.length * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, pcm16.length * 2, true);
+
+    const bytes = new Uint8Array(buffer);
+    let byteOffset = 44;
+    for (let i = 0; i < pcm16.length; i++) {
+      view.setInt16(byteOffset, pcm16[i], true);
+      byteOffset += 2;
+    }
+
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function cleanupAudioRecorder() {
+    if (state.processorNode) {
+      try { state.processorNode.disconnect(); } catch (_) {}
+      state.processorNode = null;
+    }
+    if (state.micStream) {
+      state.micStream.getTracks().forEach((tr) => tr.stop());
+      state.micStream = null;
+    }
+    if (state.audioCtx) {
+      try { state.audioCtx.close(); } catch (_) {}
+      state.audioCtx = null;
+    }
+    setMicLevel(0);
+  }
+
+  async function submitBoostedAudio() {
+    const chunks = state.pcmChunks.slice();
+    const rate = state.sampleRate;
+    state.pcmChunks = [];
+    if (!chunks.length) {
+      document.getElementById("voice-status-text").textContent = t("voice_no_speech_detected");
+      return;
+    }
+    document.getElementById("voice-status-text").textContent = t("voice_processing");
+    try {
+      const b64 = downsampleTo16kWavBase64(chunks, rate);
+      const res = await apiPost("/api/voice/transcribe", {
+        audio_base64: b64,
+        lang: state.voiceLang || state.lang,
+      });
+      if (!res.transcript) {
+        document.getElementById("voice-status-text").textContent = t("voice_no_speech_detected");
+        return;
+      }
+      document.getElementById("voice-text-input").value = res.transcript;
+      document.getElementById("voice-status-text").textContent = t("voice_ready");
+      await applyInterpretedVoiceResponse(res);
+    } catch (err) {
+      document.getElementById("voice-status-text").textContent = t("voice_ready");
+      showToast(err.message);
+    }
+  }
+
+  function finalizeLiveCaptured() {
+    if (state.stopFlushTimer) {
+      clearTimeout(state.stopFlushTimer);
+      state.stopFlushTimer = null;
+    }
+    state.pendingSubmitOnEnd = false;
+    const captured = (document.getElementById("voice-text-input").value || state.latestTranscript || "").trim();
+    state.accumulatedFinal = "";
+    state.latestTranscript = "";
+    if (captured) {
+      handleVoiceUtterance(captured);
+    } else {
+      document.getElementById("voice-status-text").textContent = t("voice_no_speech_detected");
+      const boostBtn = document.getElementById("btn-voice-switch-boost");
+      if (boostBtn) boostBtn.style.display = "inline-flex";
     }
   }
 
@@ -1100,82 +1327,238 @@
       clearTimeout(state.silenceTimer);
       state.silenceTimer = null;
     }
-    const wasListening = state.isListening;
-    state.isListening = false;
-    if (state.recognition && wasListening) {
-      try { state.recognition.stop(); } catch (_) {}
+    if (state.stopFlushTimer) {
+      clearTimeout(state.stopFlushTimer);
+      state.stopFlushTimer = null;
     }
+
+    const wasListening = state.isListening;
+    const activeEngine = state.voiceActiveEngine;
+    state.isListening = false;
+
     document.getElementById("btn-voice-mic").classList.remove("listening");
     document.getElementById("btn-voice-done").style.display = "none";
     document.getElementById("voice-status-text").textContent = t("voice_ready");
+    setMicLevel(0);
 
-    if (submitCaptured) {
-      const captured = (document.getElementById("voice-text-input").value || state.latestTranscript || "").trim();
-      state.accumulatedFinal = "";
-      state.latestTranscript = "";
-      if (captured) handleVoiceUtterance(captured);
+    if (activeEngine === "boost") {
+      cleanupAudioRecorder();
+      if (wasListening && submitCaptured) {
+        submitBoostedAudio();
+      } else {
+        state.pcmChunks = [];
+      }
+      return;
+    }
+
+    if (state.recognition && wasListening) {
+      if (submitCaptured) {
+        state.pendingSubmitOnEnd = true;
+        try { state.recognition.stop(); } catch (_) {}
+        // Wait briefly for rec.onresult + rec.onend to flush trailing spoken words cleanly
+        state.stopFlushTimer = setTimeout(() => {
+          if (state.pendingSubmitOnEnd) finalizeLiveCaptured();
+        }, 550);
+        return;
+      }
+      state.pendingSubmitOnEnd = false;
+      try { state.recognition.abort(); } catch (_) {
+        try { state.recognition.stop(); } catch (_) {}
+      }
+    } else if (submitCaptured) {
+      finalizeLiveCaptured();
+    }
+  }
+
+  async function startBoostedRecorder() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      document.getElementById("voice-status-text").textContent = t("voice_mic_unavailable");
+      return;
+    }
+    state.voiceActiveEngine = "boost";
+    const boostBtn = document.getElementById("btn-voice-switch-boost");
+    if (boostBtn) boostBtn.style.display = "none";
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const AudioContextCls = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioContextCls();
+      if (ctx.state === "suspended") await ctx.resume();
+
+      const source = ctx.createMediaStreamSource(stream);
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = 3.5;
+
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      state.micStream = stream;
+      state.audioCtx = ctx;
+      state.processorNode = processor;
+      state.sampleRate = ctx.sampleRate || 44100;
+      state.pcmChunks = [];
+      state.speechDetected = false;
+      state.lastLoudTime = Date.now();
+      state.isListening = true;
+
+      document.getElementById("voice-text-input").value = "";
+      document.getElementById("btn-voice-mic").classList.add("listening");
+      document.getElementById("btn-voice-done").style.display = "inline-flex";
+      document.getElementById("voice-status-text").textContent = t("voice_listening");
+
+      processor.onaudioprocess = (e) => {
+        if (!state.isListening) return;
+        const input = e.inputBuffer.getChannelData(0);
+        state.pcmChunks.push(new Float32Array(input));
+
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / input.length);
+        setMicLevel(Math.round(rms * 280));
+
+        const now = Date.now();
+        if (rms > 0.012) {
+          state.speechDetected = true;
+          state.lastLoudTime = now;
+        } else if (state.speechDetected && now - state.lastLoudTime > 2400) {
+          stopListening(true);
+        }
+      };
+
+      source.connect(gainNode);
+      gainNode.connect(processor);
+      processor.connect(ctx.destination);
+    } catch (err) {
+      state.isListening = false;
+      cleanupAudioRecorder();
+      document.getElementById("btn-voice-mic").classList.remove("listening");
+      document.getElementById("btn-voice-done").style.display = "none";
+      const errName = (err && err.name) || "";
+      document.getElementById("voice-status-text").textContent =
+        errName === "NotAllowedError" || errName === "PermissionDeniedError"
+          ? t("voice_mic_denied")
+          : t("voice_mic_unavailable");
     }
   }
 
   function spawnRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec || !state.isListening) return;
+
+    const isAndroid = /android/i.test(navigator.userAgent || "");
     const rec = new SpeechRec();
-    rec.lang = state.lang === "hi" ? "hi-IN" : state.lang === "gu" ? "gu-IN" : "en-IN";
-    rec.continuous = true;
+    const vLang = state.voiceLang || state.lang;
+    rec.lang = vLang === "hi" ? "hi-IN" : vLang === "gu" ? "gu-IN" : "en-IN";
+    rec.continuous = !isAndroid;
     rec.interimResults = true;
+    rec.maxAlternatives = 1;
     state.recognition = rec;
 
+    rec.onaudiostart = () => {
+      if (state.recognition !== rec) return;
+      if (state.isListening) setMicLevel(28);
+    };
+
+    rec.onspeechstart = () => {
+      if (state.recognition !== rec) return;
+      if (state.isListening) setMicLevel(80);
+    };
+
+    rec.onspeechend = () => {
+      if (state.recognition !== rec) return;
+      if (state.isListening) setMicLevel(22);
+    };
+
     rec.onresult = (event) => {
+      if (state.recognition !== rec) return;
       let sFinal = "";
       let sInterim = "";
       for (let i = 0; i < event.results.length; i++) {
-        const chunk = (event.results[i][0] && event.results[i][0].transcript) || "";
+        const chunk = ((event.results[i][0] && event.results[i][0].transcript) || "").trim();
+        if (!chunk) continue;
         if (event.results[i].isFinal) sFinal += chunk + " ";
         else sInterim += chunk + " ";
       }
       const combined = `${state.accumulatedFinal} ${sFinal}${sInterim}`.replace(/\s+/g, " ").trim();
       if (combined) {
         state.latestTranscript = combined;
+        state.restartAttempts = 0;
         document.getElementById("voice-text-input").value = combined;
+        setMicLevel(90);
         if (state.silenceTimer) clearTimeout(state.silenceTimer);
-        state.silenceTimer = setTimeout(() => { if (state.isListening) stopListening(true); }, 2800);
+        state.silenceTimer = setTimeout(() => { if (state.isListening) stopListening(true); }, 4000);
       }
     };
 
     rec.onerror = (ev) => {
+      if (state.recognition !== rec) return;
       const code = (ev && ev.error) || "";
       if ((code === "no-speech" || code === "aborted") && state.isListening) return;
+      if (code === "network" || code === "audio-capture" || code === "service-not-allowed" || code === "language-not-supported") {
+        // Automatic fallback to high-sensitivity boosted WAV recorder -> /api/voice/transcribe
+        state.recognition = null;
+        state.isListening = false;
+        try { rec.abort(); } catch (_) {}
+        startBoostedRecorder();
+        return;
+      }
+      state.recognition = null;
       stopListening(false);
       document.getElementById("voice-status-text").textContent =
         code === "not-allowed" ? t("voice_mic_denied") : t("voice_mic_unavailable");
+      const boostBtn = document.getElementById("btn-voice-switch-boost");
+      if (boostBtn && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        boostBtn.style.display = "inline-flex";
+      }
     };
 
     rec.onend = () => {
-      if (!state.isListening) return;
+      if (state.recognition !== rec) return;
+      state.recognition = null;
+      if (!state.isListening) {
+        setMicLevel(0);
+        if (state.pendingSubmitOnEnd) finalizeLiveCaptured();
+        return;
+      }
       if (state.latestTranscript) state.accumulatedFinal = state.latestTranscript;
-      if (state.restartAttempts < 6) {
+      if (state.restartAttempts < 12) {
         state.restartAttempts += 1;
-        setTimeout(() => { if (state.isListening) spawnRecognition(); }, 120);
+        setTimeout(() => { if (state.isListening && state.voiceActiveEngine === "live") spawnRecognition(); }, 100);
       } else {
         stopListening(Boolean(state.latestTranscript));
       }
     };
 
-    try { rec.start(); } catch (_) { stopListening(false); }
+    try {
+      rec.start();
+    } catch (_) {
+      state.recognition = null;
+      state.isListening = false;
+      startBoostedRecorder();
+    }
   }
 
-  function toggleMicListening() {
-    if (state.isListening) {
-      stopListening(true);
-      return;
+  function startListeningFlow() {
+    if ("speechSynthesis" in window) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
     }
+    const boostBtn = document.getElementById("btn-voice-switch-boost");
+    if (boostBtn) boostBtn.style.display = "none";
+
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      document.getElementById("voice-status-text").textContent = t("voice_mic_unavailable");
+    if (state.voiceMode === "boost" || !SpeechRec) {
+      startBoostedRecorder();
       return;
     }
+
+    state.voiceActiveEngine = "live";
     state.isListening = true;
+    state.pendingSubmitOnEnd = false;
     state.accumulatedFinal = "";
     state.latestTranscript = "";
     state.restartAttempts = 0;
@@ -1184,6 +1567,14 @@
     document.getElementById("btn-voice-done").style.display = "inline-flex";
     document.getElementById("voice-status-text").textContent = t("voice_listening");
     spawnRecognition();
+  }
+
+  function toggleMicListening() {
+    if (state.isListening) {
+      stopListening(true);
+      return;
+    }
+    startListeningFlow();
   }
 
   /* ---- PWA Installation ---- */
@@ -1299,9 +1690,8 @@
     document.getElementById("btn-add-more-seeds").addEventListener("click", () => openBuySeeds("all"));
     document.querySelectorAll("#screen-checkout [data-pay]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("#screen-checkout [data-pay]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
         state.paymentMethod = btn.getAttribute("data-pay");
+        renderCheckout();
       });
     });
     document.getElementById("btn-confirm-order").addEventListener("click", confirmOrder);
@@ -1349,14 +1739,40 @@
     });
     document.getElementById("btn-voice-mic").addEventListener("click", toggleMicListening);
     document.getElementById("btn-voice-done").addEventListener("click", () => stopListening(true));
+    document.getElementById("btn-voice-switch-boost").addEventListener("click", () => {
+      setVoiceModeSetting("boost");
+      startListeningFlow();
+    });
+    document.querySelectorAll("#voice-lang-pills .vset-pill").forEach((pill) => {
+      pill.addEventListener("click", () => setVoiceLanguage(pill.getAttribute("data-vlang")));
+    });
+    document.querySelectorAll("#voice-mode-pills .vset-pill").forEach((pill) => {
+      pill.addEventListener("click", () => setVoiceModeSetting(pill.getAttribute("data-vmode")));
+    });
+    document.getElementById("voice-text-input").addEventListener("input", (e) => {
+      state.latestTranscript = e.target.value;
+      if (state.silenceTimer) {
+        clearTimeout(state.silenceTimer);
+        state.silenceTimer = null;
+      }
+    });
     document.getElementById("btn-toggle-tts").addEventListener("click", () => {
       state.ttsEnabled = !state.ttsEnabled;
       updateTtsButton();
     });
     document.getElementById("voice-text-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      if (state.isListening) stopListening(true);
-      else handleVoiceUtterance(document.getElementById("voice-text-input").value);
+      const typed = (document.getElementById("voice-text-input").value || "").trim();
+      if (state.isListening) {
+        if (typed) {
+          stopListening(false);
+          handleVoiceUtterance(typed);
+        } else {
+          stopListening(true);
+        }
+      } else {
+        handleVoiceUtterance(typed);
+      }
     });
   }
 

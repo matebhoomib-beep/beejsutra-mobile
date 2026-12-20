@@ -1,1 +1,2 @@
-# BeejSutra Mobile uses pure Python 3.12+ standard library modules only.
+qrcode>=8.0
+SpeechRecognition>=3.10

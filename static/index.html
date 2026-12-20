@@ -309,10 +309,36 @@
             <button id="btn-add-more-seeds" class="btn-secondary" type="button" style="width: 100%; margin-top: 6px;" data-i18n="add_more_seeds_btn">+ Add More Seeds</button>
 
             <div style="margin-top: 14px;">
-              <label class="field-label" data-i18n="payment_method_label">Payment Method</label>
-              <div class="pay-grid">
-                <button type="button" class="choice-btn active" data-pay="UPI QR" data-i18n="pay_upi">UPI / QR Scan</button>
-                <button type="button" class="choice-btn" data-pay="Cash on Pickup" data-i18n="pay_cash">Cash on Pickup</button>
+              <label class="field-label" data-i18n="payment_method_label">Payment Method (Cash or QR Code)</label>
+              <div class="pay-grid" id="checkout-pay-grid">
+                <button type="button" class="choice-btn active" data-pay="QR Code">
+                  <span class="pay-choice-inner">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM17 17h4v4h-4zM14 20h2"/></svg>
+                    <span data-i18n="pay_upi">QR Code (UPI)</span>
+                  </span>
+                </button>
+                <button type="button" class="choice-btn" data-pay="Cash">
+                  <span class="pay-choice-inner">
+                    <span class="cash-rupee-badge" aria-hidden="true">₹</span>
+                    <span data-i18n="pay_cash">Cash Payment</span>
+                  </span>
+                </button>
+              </div>
+
+              <div id="qr-payment-box" class="pay-detail-box qr-pay-box" style="display: none;">
+                <img id="qr-payment-img" class="qr-payment-img" src="" alt="BeejSutra UPI QR Code" />
+                <div class="qr-payment-meta">
+                  <div class="qr-pay-heading" data-i18n="qr_scan_heading">Scan QR to Pay via UPI</div>
+                  <div class="qr-pay-amt-line"><span data-i18n="total_amount_label">Total Amount</span>: <strong id="qr-pay-amount">₹0</strong></div>
+                  <div class="qr-pay-upi-id">UPI ID: <strong>beejsutra@upi</strong></div>
+                  <div class="qr-pay-hint" data-i18n="scan_upi_hint">Scan with GPay, PhonePe, Paytm or BHIM, then tap Confirm Order.</div>
+                  <a id="btn-open-upi" class="btn-secondary qr-upi-link" href="upi://pay?pa=beejsutra@upi&pn=BeejSutra%20Seeds&cu=INR" data-i18n="open_upi_app_btn">Open UPI App</a>
+                </div>
+              </div>
+
+              <div id="cash-payment-box" class="pay-detail-box cash-pay-box" style="display: none;">
+                <div style="font-weight: 800; color: var(--forest); font-size: 0.94rem;" data-i18n="cash_selected_title">Cash Payment Selected</div>
+                <div id="cash-pay-desc" class="m-sub" style="margin-top: 4px; margin-bottom: 0;"></div>
               </div>
             </div>
 
@@ -486,19 +512,41 @@
 
       <p class="m-sub" data-i18n="voice_subtitle">Speak in English, Hindi, or Gujarati — or tap any quick command below.</p>
 
+      <div class="voice-settings-panel">
+        <div class="voice-setting-row">
+          <span class="voice-setting-label" data-i18n="voice_lang_label">Speak In:</span>
+          <div class="voice-setting-pills" id="voice-lang-pills">
+            <button type="button" class="vset-pill active" data-vlang="en">English</button>
+            <button type="button" class="vset-pill" data-vlang="hi">हिंदी</button>
+            <button type="button" class="vset-pill" data-vlang="gu">ગુજરાતી</button>
+          </div>
+        </div>
+        <div class="voice-setting-row">
+          <span class="voice-setting-label" data-i18n="voice_mode_label">Mic Mode:</span>
+          <div class="voice-setting-pills" id="voice-mode-pills">
+            <button type="button" class="vset-pill active" data-vmode="auto" data-i18n="voice_mode_auto">Smart Auto</button>
+            <button type="button" class="vset-pill" data-vmode="boost" data-i18n="voice_mode_boost">Boosted Mic (3x)</button>
+          </div>
+        </div>
+      </div>
+
       <div style="background: var(--white); border: 1.5px solid var(--border); border-radius: 16px; padding: 14px; text-align: center; margin: 10px 0;">
         <button id="btn-voice-mic" class="voice-pulse-btn" type="button" title="Microphone">
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
         </button>
         <div id="voice-status-text" style="font-weight: 800; font-size: 0.9rem; color: var(--forest);" data-i18n="voice_ready">Tap Microphone to Speak</div>
-        <button id="btn-voice-done" class="btn-secondary" type="button" style="display: none; margin-top: 8px; min-height: 38px; padding: 6px 14px;" data-i18n="voice_done_btn">Finish &amp; Run</button>
+        <div class="mic-level-track"><div id="mic-level-fill" class="mic-level-fill"></div></div>
+        <div style="display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;">
+          <button id="btn-voice-done" class="btn-primary" type="button" style="display: none; width: auto; min-height: 38px; padding: 6px 16px; margin-top: 8px;" data-i18n="voice_done_btn">Finish &amp; Run</button>
+          <button id="btn-voice-switch-boost" class="btn-secondary" type="button" style="display: none; min-height: 38px; padding: 6px 14px; margin-top: 8px;" data-i18n="voice_try_boost_btn">Try Boosted Mic</button>
+        </div>
       </div>
 
       <strong style="font-size: 0.84rem; color: var(--forest);" data-i18n="voice_samples_label">Quick Voice Commands:</strong>
       <div id="voice-samples-wrap" class="chips-wrap"></div>
 
-      <form id="voice-text-form" style="display: flex; gap: 8px; width: 100%; min-width: 0;">
-        <input id="voice-text-input" class="m-input" type="text" style="flex: 1; min-width: 0;" data-i18n-placeholder="voice_input_placeholder" placeholder="Speak or type command..." />
+      <form id="voice-text-form" style="display: flex; gap: 8px; width: 100%; min-width: 0; align-items: stretch;">
+        <textarea id="voice-text-input" class="m-input voice-textarea" rows="2" style="flex: 1; min-width: 0;" data-i18n-placeholder="voice_input_placeholder" placeholder="Speak or type command..."></textarea>
         <button class="btn-primary" type="submit" style="width: auto; padding: 0 16px; flex-shrink: 0;" data-i18n="voice_send_btn">Run</button>
       </form>
 

@@ -859,6 +859,85 @@ html, body {
   background: #E5F0E3;
 }
 
+.pay-choice-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cash-rupee-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--gold);
+  color: var(--forest-dark);
+  font-weight: 800;
+  font-size: 0.82rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pay-detail-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1.5px solid #C8D9BE;
+  background: #F4F8EE;
+}
+
+.qr-pay-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.qr-payment-img {
+  width: 112px;
+  height: 112px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--white);
+  padding: 4px;
+  flex-shrink: 0;
+}
+
+.qr-payment-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.qr-pay-heading {
+  font-weight: 800;
+  font-size: 0.92rem;
+  color: var(--forest);
+}
+
+.qr-pay-amt-line,
+.qr-pay-upi-id {
+  font-size: 0.82rem;
+  color: var(--forest);
+  margin-top: 3px;
+}
+
+.qr-pay-hint {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 4px;
+  line-height: 1.35;
+}
+
+.qr-upi-link {
+  display: inline-flex;
+  text-decoration: none;
+  margin-top: 8px;
+  min-height: 34px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+}
+
 .total-bar {
   display: flex;
   align-items: center;
@@ -1097,6 +1176,78 @@ html, body {
 .voice-pulse-btn.listening {
   background: var(--danger);
   animation: pulseMic 1s infinite;
+}
+
+.voice-settings-panel {
+  background: var(--white);
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.voice-setting-label {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--forest);
+}
+
+.voice-setting-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vset-pill {
+  border: 1.5px solid #C5D4B6;
+  background: var(--cream);
+  color: var(--forest);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.vset-pill.active {
+  background: var(--forest);
+  color: var(--white);
+  border-color: var(--forest);
+}
+
+.mic-level-track {
+  width: 100%;
+  max-width: 240px;
+  height: 7px;
+  background: #E2ECD8;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 8px auto 0;
+}
+
+.mic-level-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--leaf), var(--gold));
+  border-radius: 999px;
+  transition: width 0.08s ease-out;
+}
+
+.voice-textarea {
+  resize: vertical;
+  min-height: 48px;
+  line-height: 1.35;
 }
 
 @keyframes pulseMic {

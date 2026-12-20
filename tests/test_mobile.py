@@ -1,16 +1,20 @@
 """End-to-end automated tests for BeejSutra Mobile PWA (Zero-OTP Direct Login & Redesigned Mobile UI)."""
 
+import base64
+import io
 import json
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
 from beejsutra_mobile.seed_catalog import get_all_seeds
 from beejsutra_mobile.server import create_server
+from beejsutra_mobile.speech_transcriber import normalize_wav_gain
 from beejsutra_mobile.voice_assistant import interpret_voice_command
 from beejsutra_mobile.weather_engine import (
     WeatherAPIError,
@@ -222,13 +226,19 @@ class BeejSutraMobileTests(unittest.TestCase):
             self.assertIsNotNone(err_payload["last_successful_weather"])
             err_ctx.exception.close()
 
+        # QR Code payment SVG generation endpoint
+        qr_status, qr_type, qr_body = self._request("/api/payment/qr?amount=470")
+        self.assertEqual(qr_status, 200)
+        self.assertIn("svg", qr_type)
+        self.assertIn("<svg", qr_body.decode("utf-8"))
+
         # 2. Multi-item BUY SEEDS order with 500g prefix + Cancel mistaken order + Return defective
         o_status, _, o_body = self._request(
             "/api/orders",
             method="POST",
             payload={
                 "items": [{"seed_id": "tomato", "quantity": 2}, {"seed_id": "okra", "quantity": 1}],
-                "payment_method": "UPI QR",
+                "payment_method": "QR Code",
                 "lang": "en",
             },
             token=token,
@@ -307,6 +317,39 @@ class BeejSutraMobileTests(unittest.TestCase):
         self.assertEqual(r_sell["action"]["screen"], "sell_crops")
         self.assertEqual(r_sell["action"]["crop_id"], "potato")
         self.assertEqual(r_sell["action"]["weight_kg"], 100)
+
+        r_cash = interpret_voice_command("Add 2 bhindi and pay with cash", "en")
+        self.assertEqual(r_cash["action"]["screen"], "checkout")
+        self.assertEqual(r_cash["action"]["payment_method"], "Cash")
+        self.assertEqual(r_cash["action"]["items"], [{"seed_id": "okra", "quantity": 2}])
+
+        r_qr = interpret_voice_command("Pay by QR code", "en")
+        self.assertEqual(r_qr["action"]["screen"], "checkout")
+        self.assertEqual(r_qr["action"]["payment_method"], "QR Code")
+
+        # Test boosted WAV transcribe endpoint cleanly with mocked STT engine
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x40\x01" * 1600)
+        boosted = normalize_wav_gain(wav_buf.getvalue())
+        self.assertGreater(len(boosted), 200)
+        b64_wav = base64.b64encode(boosted).decode("ascii")
+        with patch(
+            "beejsutra_mobile.server.transcribe_wav_bytes",
+            return_value={"transcript": "Add 2 tomato to cart", "detected_language": "en"},
+        ):
+            t_status, _, t_body = self._request(
+                "/api/voice/transcribe",
+                method="POST",
+                payload={"audio_base64": b64_wav, "lang": "en"},
+            )
+            self.assertEqual(t_status, 200)
+            t_json = json.loads(t_body.decode("utf-8"))
+            self.assertEqual(t_json["transcript"], "Add 2 tomato to cart")
+            self.assertEqual(t_json["action"]["items"], [{"seed_id": "tomato", "quantity": 2}])
 
 
 if __name__ == "__main__":

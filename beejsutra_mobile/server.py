@@ -1,5 +1,6 @@
 """HTTP server, session management, and Open-Meteo REST APIs for BeejSutra Mobile PWA."""
 
+import base64
 import json
 import mimetypes
 import os
@@ -8,10 +9,11 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 from .database import MobileDatabase
 from .seed_catalog import get_all_seeds, get_seed_by_id
+from .speech_transcriber import transcribe_wav_bytes
 from .voice_assistant import interpret_voice_command
 from .weather_engine import (
     WeatherAPIError,
@@ -36,6 +38,57 @@ def _resolve_default_db_path() -> Path:
 
 DB_PATH = _resolve_default_db_path()
 SESSION_COOKIE = "beejsutra_session"
+
+
+def _build_upi_qr_svg(amount: float) -> str:
+    """Generate a crisp, scannable UPI QR code SVG for BeejSutra seed payments."""
+    clean_amt = max(1.0, float(amount or 0))
+    amt_str = f"{clean_amt:.2f}".rstrip("0").rstrip(".")
+    upi_uri = (
+        f"upi://pay?pa=beejsutra@upi&pn={quote_plus('BeejSutra Seeds')}"
+        f"&am={amt_str}&cu=INR&tn={quote_plus('BeejSutra Seed Order')}"
+    )
+    try:
+        import qrcode
+
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=8,
+            border=2,
+        )
+        qr.add_data(upi_uri)
+        qr.make(fit=True)
+        matrix = qr.get_matrix()
+        size = len(matrix)
+        rects = [
+            f'<rect x="{c}" y="{r}" width="1" height="1"/>'
+            for r, row in enumerate(matrix)
+            for c, val in enumerate(row)
+            if val
+        ]
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" '
+            f'shape-rendering="crispEdges" role="img" aria-label="BeejSutra UPI QR Code">'
+            f'<rect width="{size}" height="{size}" fill="#FFFFFF"/>'
+            f'<g fill="#1B3B2B">{"".join(rects)}</g></svg>'
+        )
+    except Exception:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">'
+            '<rect width="36" height="36" fill="#FFFFFF"/>'
+            '<g fill="#1B3B2B">'
+            '<rect x="2" y="2" width="12" height="12" fill="none" stroke="#1B3B2B" stroke-width="2.5"/>'
+            '<rect x="5.5" y="5.5" width="5" height="5"/>'
+            '<rect x="22" y="2" width="12" height="12" fill="none" stroke="#1B3B2B" stroke-width="2.5"/>'
+            '<rect x="25.5" y="5.5" width="5" height="5"/>'
+            '<rect x="2" y="22" width="12" height="12" fill="none" stroke="#1B3B2B" stroke-width="2.5"/>'
+            '<rect x="5.5" y="25.5" width="5" height="5"/>'
+            '<rect x="17" y="17" width="4" height="4"/>'
+            '<rect x="23" y="17" width="4" height="4"/>'
+            '<rect x="25" y="24" width="9" height="9"/>'
+            "</g></svg>"
+        )
 
 
 def normalize_phone_digits(phone: str) -> str:
@@ -194,6 +247,24 @@ def _make_handler(app: MobileApplication):
 
             if path == "/api/seeds":
                 self._send_json({"seeds": get_all_seeds()})
+                return
+
+            if path == "/api/payment/qr":
+                qs = parse_qs(parsed.query)
+                try:
+                    amt = float((qs.get("amount") or ["0"])[0])
+                except (TypeError, ValueError):
+                    amt = 0.0
+                svg = _build_upi_qr_svg(amt).encode("utf-8")
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+                    self.send_header("Content-Length", str(len(svg)))
+                    self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                    self.end_headers()
+                    self._safe_write(svg)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError):
+                    pass
                 return
 
             if path == "/api/locations/search":
@@ -446,6 +517,34 @@ def _make_handler(app: MobileApplication):
                 utterance = str(data.get("utterance", ""))
                 lang = str(data.get("lang", "en"))
                 self._send_json(interpret_voice_command(utterance, current_lang=lang))
+                return
+
+            if path == "/api/voice/transcribe":
+                audio_b64 = str(data.get("audio_base64", ""))
+                lang = str(data.get("lang", "en"))
+                if not audio_b64:
+                    self._send_json({"error": "No audio data received.", "transcript": ""}, status=400)
+                    return
+                try:
+                    wav_bytes = base64.b64decode(audio_b64)
+                except Exception:
+                    self._send_json({"error": "Invalid audio encoding.", "transcript": ""}, status=400)
+                    return
+                stt = transcribe_wav_bytes(wav_bytes, lang=lang)
+                transcript = stt.get("transcript", "").strip()
+                if not transcript:
+                    self._send_json(
+                        {
+                            "transcript": "",
+                            "error": stt.get("error", "No speech detected."),
+                            "reply": "",
+                        }
+                    )
+                    return
+                detected = stt.get("detected_language") or lang
+                interpreted = interpret_voice_command(transcript, current_lang=detected)
+                interpreted["transcript"] = transcript
+                self._send_json(interpreted)
                 return
 
             self._send_json({"error": "Endpoint not found"}, status=404)

@@ -237,7 +237,31 @@ def interpret_voice_command(utterance: str, current_lang: str = "en") -> Dict:
         action["read_aloud"] = True
         return {"intent": "read_aloud", "language": effective_lang, "action": action, "reply": replies[effective_lang]}
 
-    # 2. Order Cancel / Return / Cart Management
+    # 2. Order Cancel / Return / Cart Management / Payment Method
+    if any(w in text_lower for w in ["pay by cash", "pay with cash", "cash payment", "cash on", "by cash", "in cash", "नकद", "रोकड़", "રોકડ"]):
+        extra_items = _extract_all_seed_items(text_lower)
+        replies = {
+            "en": "Selected Cash payment option for your order." if not extra_items else "Added seeds to cart with Cash payment selected.",
+            "hi": "ऑर्डर के लिए नकद भुगतान विकल्प चुना गया है।" if not extra_items else "बीज कार्ट में जोड़ दिए गए हैं और नकद भुगतान चुना गया है।",
+            "gu": "ઓર્ડર માટે રોકડ ચુકવણી વિકલ્પ પસંદ કર્યો છે." if not extra_items else "બિયારણ કાર્ટમાં ઉમેર્યા છે અને રોકડ ચુકવણી પસંદ કરી છે.",
+        }
+        action.update({"screen": "checkout", "payment_method": "Cash"})
+        if extra_items:
+            action["items"] = extra_items
+        return {"intent": "set_payment_cash", "language": effective_lang, "action": action, "reply": replies[effective_lang]}
+
+    if any(w in text_lower for w in ["qr code", "qr", "upi", "scan and pay", "क्यूआर", "ક્યૂઆર"]):
+        extra_items = _extract_all_seed_items(text_lower)
+        replies = {
+            "en": "Selected QR Code (UPI) payment option and opened your checkout QR." if not extra_items else "Added seeds to cart and opened QR Code payment.",
+            "hi": "QR कोड (UPI) भुगतान चुना गया है और चेकआउट QR खोला जा रहा है।" if not extra_items else "बीज कार्ट में जोड़ दिए गए हैं और QR कोड भुगतान खोला गया है।",
+            "gu": "QR કોડ (UPI) ચુકવણી પસંદ કરી છે અને ચેકઆઉટ QR ખોલી રહ્યા છીએ." if not extra_items else "બિયારણ કાર્ટમાં ઉમેર્યા છે અને QR કોડ ચુકવણી ખોલી છે.",
+        }
+        action.update({"screen": "checkout", "payment_method": "QR Code"})
+        if extra_items:
+            action["items"] = extra_items
+        return {"intent": "set_payment_qr", "language": effective_lang, "action": action, "reply": replies[effective_lang]}
+
     if any(w in text_lower for w in ["cancel order", "cancel my order", "mistake", "ऑर्डर रद्द", "गलती से", "ઓર્ડર રદ", "ભૂલથી"]):
         replies = {
             "en": "Opening My Orders so you can cancel the mistaken order.",

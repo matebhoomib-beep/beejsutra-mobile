@@ -103,23 +103,22 @@
               </form>
             </div>
 
-            <!-- STEP 2: Rapido/Uber-style 6-Digit OTP Verification -->
+            <!-- STEP 2: Real Carrier SMS 6-Digit OTP Verification -->
             <div id="auth-step-otp" style="display: none;">
               <div class="otp-target-bar">
                 <div>
-                  <div style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700;" data-i18n="otp_sent_to_label">6-digit OTP sent to</div>
+                  <div style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700;" data-i18n="otp_sent_to_label">6-digit OTP sent via SMS to</div>
                   <div id="otp-phone-display" style="font-size: 1rem; font-weight: 800; color: var(--forest);">+91 9876543210</div>
                 </div>
                 <button id="btn-edit-mobile" type="button" class="mini-pill-btn otp-change-btn" data-i18n="edit_mobile_btn">Change</button>
               </div>
 
-              <!-- Free SMS Notification Box (Instant zero-cost SMS delivery for every phone) -->
-              <div id="free-sms-banner" class="free-sms-banner" style="display: none;">
-                <div class="free-sms-top">
-                  <span class="free-sms-badge" data-i18n="free_sms_badge">SMS &bull; VM-BEEJST</span>
-                  <button id="btn-autofill-otp" type="button" class="autofill-otp-btn" data-i18n="autofill_otp_btn">Auto-Fill OTP</button>
+              <!-- Real SMS Inbox Notice: OTP NEVER shown on website; arrives ONLY in phone owner's Messages inbox -->
+              <div id="sms-inbox-notice" class="sms-inbox-notice">
+                <div class="sms-inbox-title" data-i18n="sms_inbox_notice_title">Check your SMS / Messages app</div>
+                <div class="sms-inbox-desc" data-i18n="sms_inbox_notice_desc">
+                  The 6-digit OTP was sent strictly to your mobile number's Messages inbox. Auto-fill appears only when the owner's SIM receives the SMS.
                 </div>
-                <div id="free-sms-text" class="free-sms-msg"></div>
               </div>
 
               <form id="otp-verify-form" novalidate>

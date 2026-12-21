@@ -18,6 +18,14 @@ import urllib.request
 
 from .database import MobileDatabase
 from .seed_catalog import get_all_seeds, get_seed_by_id
+from .sms_gateway import (
+    SMSDeliveryError,
+    SMSGatewayNotConfiguredError,
+    active_sms_provider,
+    format_otp_sms_text,
+    is_sms_gateway_configured,
+    send_otp_sms,
+)
 from .speech_transcriber import transcribe_wav_bytes
 from .voice_assistant import interpret_voice_command
 from .weather_engine import (
@@ -114,31 +122,6 @@ def normalize_phone_digits(phone: str, country_code: str = "+91") -> str:
 
 def _hash_otp_code(salt: str, otp_code: str) -> str:
     return hashlib.sha256(f"{salt}:{otp_code}".encode("utf-8")).hexdigest()
-
-
-def _format_free_otp_sms(phone_e164: str, otp_code: str, lang: str) -> str:
-    if lang == "hi":
-        return f"BeejSutra: आपका मोबाइल सत्यापन OTP {otp_code} है ({phone_e164})। यह 3 मिनट के लिए वैध है।"
-    if lang == "gu":
-        return f"BeejSutra: તમારો મોબાઇલ વેરિફિકેશન OTP {otp_code} છે ({phone_e164}). 3 મિનિટ માટે માન્ય છે."
-    return f"BeejSutra: Your 6-digit verification OTP for {phone_e164} is {otp_code}. Valid for 3 minutes."
-
-
-def _optional_ntfy_push(phone_e164: str, sms_text: str) -> None:
-    """Optional zero-cost ntfy.sh push notification if BEEJSUTRA_NTFY_TOPIC env var is set."""
-    topic = os.environ.get("BEEJSUTRA_NTFY_TOPIC", "").strip()
-    if not topic:
-        return
-    try:
-        req = urllib.request.Request(
-            f"https://ntfy.sh/{topic}",
-            data=sms_text.encode("utf-8"),
-            headers={"Title": f"BeejSutra OTP ({phone_e164})", "Priority": "high"},
-            method="POST",
-        )
-        urllib.request.urlopen(req, timeout=3)
-    except Exception:
-        pass
 
 
 class MobileHTTPServer(ThreadingHTTPServer):
@@ -412,33 +395,69 @@ def _make_handler(app: MobileApplication):
                 expires_sec = 180
                 expires_at = (datetime.now() + timedelta(seconds=expires_sec)).isoformat(timespec="seconds")
 
+                host_hdr = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+                sms_text = format_otp_sms_text(otp_code, lang=lang, app_host=host_hdr)
+                try:
+                    delivery_meta = send_otp_sms(
+                        phone_e164=phone_e164,
+                        mobile_10=mobile_10,
+                        otp_code=otp_code,
+                        message=sms_text,
+                    )
+                except SMSGatewayNotConfiguredError:
+                    self._send_json(
+                        {
+                            "error": "SMS OTP gateway is not configured on this server. Real SMS delivery to your mobile number's Messages inbox is required before anyone can receive an OTP.",
+                            "code": "SMS_GATEWAY_NOT_CONFIGURED",
+                            "setup_providers": [
+                                "SMS Gateway for Android (Free via SIM: SMSGATE_LOGIN, SMSGATE_PASSWORD)",
+                                "TextBee Android SMS (Free tier via SIM: TEXTBEE_API_KEY)",
+                                "Fast2SMS (FAST2SMS_API_KEY)",
+                                "Twilio (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER)",
+                            ],
+                        },
+                        status=503,
+                    )
+                    return
+                except SMSDeliveryError as exc:
+                    self._send_json(
+                        {
+                            "error": "Unable to deliver OTP SMS to your mobile number right now. Please check mobile signal and try again.",
+                            "code": "SMS_DELIVERY_FAILED",
+                            "detail": str(exc)[:180],
+                        },
+                        status=502,
+                    )
+                    return
+
+                provider_id = str(delivery_meta.get("provider", "sms"))
                 app.db.create_otp_challenge(
                     challenge_id=challenge_id,
                     phone_e164=phone_e164,
                     mobile_10=mobile_10,
-                    provider="BeejSutra Free OTP",
+                    provider=provider_id,
                     otp_salt=otp_salt,
                     otp_hash=otp_hash,
                     expires_at=expires_at,
                     max_attempts=5,
                 )
-                sms_text = _format_free_otp_sms(phone_e164, otp_code, lang)
-                _optional_ntfy_push(phone_e164, sms_text)
-                print(f"[BeejSutra Free OTP] {phone_e164} -> {otp_code} (expires in {expires_sec}s)")
+                masked = f"{country_code} ******{mobile_10[-4:]}"
+                print(
+                    f"[BeejSutra SMS OTP] Dispatched via {provider_id} to {masked} (expires in {expires_sec}s)"
+                )
 
                 self._send_json(
                     {
                         "challenge_id": challenge_id,
                         "phone_e164": phone_e164,
                         "mobile_10": mobile_10,
-                        "masked_mobile": f"{country_code} ******{mobile_10[-4:]}",
+                        "masked_mobile": masked,
                         "expires_in_seconds": expires_sec,
                         "resend_cooldown_seconds": 20,
                         "delivery": {
-                            "mode": "free_instant",
-                            "sender": "VM-BEEJST",
-                            "otp": otp_code,
-                            "message": sms_text,
+                            "channel": "sms",
+                            "provider": delivery_meta.get("provider_label", "Mobile SMS"),
+                            "sent_to_messages_inbox": True,
                         },
                     }
                 )

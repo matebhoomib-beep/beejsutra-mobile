@@ -15,6 +15,13 @@ from unittest.mock import patch
 
 from beejsutra_mobile.seed_catalog import get_all_seeds
 from beejsutra_mobile.server import create_server
+from beejsutra_mobile.sms_gateway import (
+    SMSDeliveryError,
+    active_sms_provider,
+    format_otp_sms_text,
+    is_sms_gateway_configured,
+    send_otp_sms,
+)
 from beejsutra_mobile.speech_transcriber import normalize_wav_gain
 from beejsutra_mobile.voice_assistant import interpret_voice_command
 from beejsutra_mobile.weather_engine import (
@@ -54,12 +61,24 @@ class BeejSutraMobileTests(unittest.TestCase):
     def _authenticate_via_otp(
         self, name: str = "Ramesh Patel", mobile: str = "9876543210", village: str = "Anand, Gujarat"
     ) -> str:
-        _, _, s_body = self._request(
-            "/api/auth/send-otp",
-            method="POST",
-            payload={"name": name, "mobile": mobile, "country_code": "+91", "preferred_lang": "en"},
-        )
+        dispatched = {}
+
+        def _fake_sms(phone_e164: str, mobile_10: str, otp_code: str, message: str, timeout=None):
+            dispatched["phone_e164"] = phone_e164
+            dispatched["mobile_10"] = mobile_10
+            dispatched["otp_code"] = otp_code
+            dispatched["message"] = message
+            return {"provider": "smsgate", "provider_label": "SMS Gateway for Android", "accepted": True}
+
+        with patch("beejsutra_mobile.server.send_otp_sms", side_effect=_fake_sms):
+            _, _, s_body = self._request(
+                "/api/auth/send-otp",
+                method="POST",
+                payload={"name": name, "mobile": mobile, "country_code": "+91", "preferred_lang": "en"},
+            )
         sent = json.loads(s_body.decode("utf-8"))
+        self.assertNotIn("otp", sent.get("delivery", {}))
+        self.assertNotIn(dispatched["otp_code"], s_body.decode("utf-8"))
         _, _, v_body = self._request(
             "/api/auth/verify-otp",
             method="POST",
@@ -70,7 +89,7 @@ class BeejSutraMobileTests(unittest.TestCase):
                 "village": village,
                 "preferred_lang": "en",
                 "challenge_id": sent["challenge_id"],
-                "otp": sent["delivery"]["otp"],
+                "otp": dispatched["otp_code"],
             },
         )
         return json.loads(v_body.decode("utf-8"))["session_token"]
@@ -91,6 +110,9 @@ class BeejSutraMobileTests(unittest.TestCase):
         self.assertIn("voice-lang-pills", html)
         self.assertNotIn("CHECK SOIL", html)
         self.assertNotIn("firebase-setup-box", html)
+        self.assertNotIn("free-sms-banner", html)
+        self.assertNotIn("btn-autofill-otp", html)
+        self.assertIn("sms-inbox-notice", html)
 
         # Legacy /admin-otp path redirects back to app root
         class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -155,74 +177,120 @@ class BeejSutraMobileTests(unittest.TestCase):
             self.assertEqual(bad_ctx.exception.code, 400)
             bad_ctx.exception.close()
 
-        # Send dynamic 6-digit OTP for exact 10-digit mobile number
-        status, _, s_body = self._request(
-            "/api/auth/send-otp",
-            method="POST",
-            payload={"name": "Ramesh Patel", "mobile": "9876543210", "country_code": "+91", "preferred_lang": "gu"},
-        )
-        self.assertEqual(status, 200)
-        first = json.loads(s_body.decode("utf-8"))
-        first_otp = first["delivery"]["otp"]
-        self.assertRegex(first_otp, r"^\d{6}$")
+        # Unconfigured SMS gateway fails closed (503) so nobody gets OTP without real SMS delivery
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertFalse(is_sms_gateway_configured())
+            self.assertEqual(active_sms_provider(), "")
+            with self.assertRaises(urllib.error.HTTPError) as uncfg_ctx:
+                self._request(
+                    "/api/auth/send-otp",
+                    method="POST",
+                    payload={"name": "Ramesh Patel", "mobile": "9876543210", "country_code": "+91"},
+                )
+            self.assertEqual(uncfg_ctx.exception.code, 503)
+            uncfg_json = json.loads(uncfg_ctx.exception.read().decode("utf-8"))
+            self.assertEqual(uncfg_json["code"], "SMS_GATEWAY_NOT_CONFIGURED")
+            self.assertNotIn("otp", uncfg_json)
+            uncfg_ctx.exception.close()
 
-        # Incorrect OTP decrements attempts_left
-        wrong_otp = "000000" if first_otp != "000000" else "111111"
-        with self.assertRaises(urllib.error.HTTPError) as wrong_ctx:
-            self._request(
+        # Verify SMS provider detection & WebOTP SMS formatting
+        sms_msg = format_otp_sms_text("482910", lang="en", app_host="beejsutra-mobile.up.railway.app:443")
+        self.assertTrue(sms_msg.endswith("\n\n@beejsutra-mobile.up.railway.app #482910"))
+        with patch.dict("os.environ", {"SMSGATE_LOGIN": "demo", "SMSGATE_PASSWORD": "secret"}, clear=True):
+            self.assertEqual(active_sms_provider(), "smsgate")
+        with patch.dict("os.environ", {"TEXTBEE_API_KEY": "tb_key"}, clear=True):
+            self.assertEqual(active_sms_provider(), "textbee")
+
+        # Send dynamic 6-digit OTP to recipient's SMS inbox ONLY (never leaked in API response)
+        captured = []
+
+        def _capture_sms(phone_e164: str, mobile_10: str, otp_code: str, message: str, timeout=None):
+            captured.append(
+                {
+                    "phone_e164": phone_e164,
+                    "mobile_10": mobile_10,
+                    "otp_code": otp_code,
+                    "message": message,
+                }
+            )
+            return {"provider": "smsgate", "provider_label": "SMS Gateway for Android", "accepted": True}
+
+        with patch("beejsutra_mobile.server.send_otp_sms", side_effect=_capture_sms):
+            status, _, s_body = self._request(
+                "/api/auth/send-otp",
+                method="POST",
+                payload={"name": "Ramesh Patel", "mobile": "9876543210", "country_code": "+91", "preferred_lang": "gu"},
+            )
+            self.assertEqual(status, 200)
+            s_text = s_body.decode("utf-8")
+            first = json.loads(s_text)
+            first_otp = captured[-1]["otp_code"]
+            self.assertRegex(first_otp, r"^\d{6}$")
+            self.assertEqual(captured[-1]["phone_e164"], "+919876543210")
+            self.assertIn(f"@{self.base_url.split('//')[1].split(':')[0]} #{first_otp}", captured[-1]["message"])
+            self.assertNotIn("otp", first.get("delivery", {}))
+            self.assertNotIn(first_otp, s_text)
+            self.assertTrue(first["delivery"]["sent_to_messages_inbox"])
+
+            # Incorrect OTP decrements attempts_left
+            wrong_otp = "000000" if first_otp != "000000" else "111111"
+            with self.assertRaises(urllib.error.HTTPError) as wrong_ctx:
+                self._request(
+                    "/api/auth/verify-otp",
+                    method="POST",
+                    payload={
+                        "name": "Ramesh Patel",
+                        "mobile": "9876543210",
+                        "challenge_id": first["challenge_id"],
+                        "otp": wrong_otp,
+                    },
+                )
+            self.assertEqual(wrong_ctx.exception.code, 400)
+            wrong_payload = json.loads(wrong_ctx.exception.read().decode("utf-8"))
+            self.assertEqual(wrong_payload["attempts_left"], 4)
+            wrong_ctx.exception.close()
+
+            # Resend after 2s cooldown generates a fresh challenge & invalidates the old challenge
+            time.sleep(2.1)
+            _, _, r_body = self._request(
+                "/api/auth/send-otp",
+                method="POST",
+                payload={"name": "Ramesh Patel", "mobile": "+91 98765 43210", "country_code": "+91"},
+            )
+            resent = json.loads(r_body.decode("utf-8"))
+            resent_otp = captured[-1]["otp_code"]
+            self.assertNotEqual(resent["challenge_id"], first["challenge_id"])
+            self.assertNotIn(resent_otp, r_body.decode("utf-8"))
+
+            # Old challenge is now invalidated even with old OTP
+            with self.assertRaises(urllib.error.HTTPError) as stale_ctx:
+                self._request(
+                    "/api/auth/verify-otp",
+                    method="POST",
+                    payload={
+                        "name": "Ramesh Patel",
+                        "mobile": "9876543210",
+                        "challenge_id": first["challenge_id"],
+                        "otp": first_otp,
+                    },
+                )
+            self.assertEqual(stale_ctx.exception.code, 400)
+            stale_ctx.exception.close()
+
+            # Verifying newest OTP (received by owner's phone) logs in and issues persistent session
+            v_status, _, v_body = self._request(
                 "/api/auth/verify-otp",
                 method="POST",
                 payload={
                     "name": "Ramesh Patel",
                     "mobile": "9876543210",
-                    "challenge_id": first["challenge_id"],
-                    "otp": wrong_otp,
+                    "country_code": "+91",
+                    "village": "Anand, Gujarat",
+                    "preferred_lang": "gu",
+                    "challenge_id": resent["challenge_id"],
+                    "otp": resent_otp,
                 },
             )
-        self.assertEqual(wrong_ctx.exception.code, 400)
-        wrong_payload = json.loads(wrong_ctx.exception.read().decode("utf-8"))
-        self.assertEqual(wrong_payload["attempts_left"], 4)
-        wrong_ctx.exception.close()
-
-        # Resend after 2s cooldown generates a fresh challenge & invalidates the old challenge
-        time.sleep(2.1)
-        _, _, r_body = self._request(
-            "/api/auth/send-otp",
-            method="POST",
-            payload={"name": "Ramesh Patel", "mobile": "+91 98765 43210", "country_code": "+91"},
-        )
-        resent = json.loads(r_body.decode("utf-8"))
-        self.assertNotEqual(resent["challenge_id"], first["challenge_id"])
-
-        # Old challenge is now invalidated even with old OTP
-        with self.assertRaises(urllib.error.HTTPError) as stale_ctx:
-            self._request(
-                "/api/auth/verify-otp",
-                method="POST",
-                payload={
-                    "name": "Ramesh Patel",
-                    "mobile": "9876543210",
-                    "challenge_id": first["challenge_id"],
-                    "otp": first_otp,
-                },
-            )
-        self.assertEqual(stale_ctx.exception.code, 400)
-        stale_ctx.exception.close()
-
-        # Verifying newest OTP logs in and issues persistent session
-        v_status, _, v_body = self._request(
-            "/api/auth/verify-otp",
-            method="POST",
-            payload={
-                "name": "Ramesh Patel",
-                "mobile": "9876543210",
-                "country_code": "+91",
-                "village": "Anand, Gujarat",
-                "preferred_lang": "gu",
-                "challenge_id": resent["challenge_id"],
-                "otp": resent["delivery"]["otp"],
-            },
-        )
         self.assertEqual(v_status, 200)
         auth_data = json.loads(v_body.decode("utf-8"))
         token = auth_data["session_token"]
@@ -429,6 +497,50 @@ class BeejSutraMobileTests(unittest.TestCase):
             t_json = json.loads(t_body.decode("utf-8"))
             self.assertEqual(t_json["transcript"], "Add 2 tomato to cart")
             self.assertEqual(t_json["action"]["items"], [{"seed_id": "tomato", "quantity": 2}])
+
+    def test_sms_gateway_adapters_and_delivery_error(self) -> None:
+        # Upstream gateway failure returns HTTP 502 and stores no usable challenge
+        with patch(
+            "beejsutra_mobile.server.send_otp_sms",
+            side_effect=SMSDeliveryError("Gateway offline"),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                self._request(
+                    "/api/auth/send-otp",
+                    method="POST",
+                    payload={"name": "Ramesh Patel", "mobile": "9876543210", "country_code": "+91"},
+                )
+            self.assertEqual(err_ctx.exception.code, 502)
+            err_ctx.exception.close()
+
+        # Verify SMS Gateway for Android request shape
+        with patch.dict(
+            "os.environ",
+            {"SMSGATE_LOGIN": "user1", "SMSGATE_PASSWORD": "pw1"},
+            clear=True,
+        ):
+            with patch("beejsutra_mobile.sms_gateway._http_post_json", return_value={"id": "msg_1"}) as mock_post:
+                res = send_otp_sms("+919876543210", "9876543210", "123456", "OTP 123456")
+                self.assertEqual(res["provider"], "smsgate")
+                self.assertTrue(res["accepted"])
+                url_called, payload_sent, headers_sent = mock_post.call_args.args
+                self.assertEqual(url_called, "https://api.sms-gate.app/3rdparty/v1/messages")
+                self.assertEqual(payload_sent["phoneNumbers"], ["+919876543210"])
+                self.assertTrue(headers_sent["Authorization"].startswith("Basic "))
+
+        # Verify TextBee request shape
+        with patch.dict("os.environ", {"TEXTBEE_API_KEY": "tb_secret"}, clear=True):
+            with patch(
+                "beejsutra_mobile.sms_gateway._http_post_json",
+                return_value={"data": {"smsBatchId": "batch_9"}},
+            ) as mock_post:
+                res = send_otp_sms("+919876543210", "9876543210", "654321", "OTP 654321")
+                self.assertEqual(res["provider"], "textbee")
+                self.assertEqual(res["message_id"], "batch_9")
+                url_called, payload_sent, headers_sent = mock_post.call_args.args
+                self.assertEqual(url_called, "https://api.textbee.dev/api/v1/gateway/send-sms")
+                self.assertEqual(payload_sent["recipients"], ["+919876543210"])
+                self.assertEqual(headers_sent["x-api-key"], "tb_secret")
 
 
 if __name__ == "__main__":

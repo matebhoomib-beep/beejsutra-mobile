@@ -75,11 +75,11 @@
     otpChallengeId: "",
     otpPhone10: "",
     otpCountryCode: "+91",
-    otpDeliveryCode: "",
     otpExpiresAtMs: 0,
     otpResendUntilMs: 0,
     otpTimerId: null,
     otpVerifying: false,
+    webOtpAbort: null,
   };
 
   function t(key) {
@@ -249,7 +249,7 @@
   }
 
   /* ---- Farmer Registration & Free 10-Digit OTP Verification ---- */
-  function showAuthError(msg) {
+  function showAuthError(msg, showSmsSetupHelp = false) {
     const box = document.getElementById("auth-error-box");
     if (!box) return;
     if (!msg) {
@@ -258,6 +258,12 @@
       return;
     }
     box.textContent = msg;
+    if (showSmsSetupHelp) {
+      const note = document.createElement("div");
+      note.className = "sms-setup-notice";
+      note.textContent = t("sms_setup_help_body");
+      box.appendChild(note);
+    }
     box.style.display = "block";
   }
 
@@ -384,16 +390,38 @@
       otpEl.style.display = "none";
       detailsEl.style.display = "block";
       clearOtpTimers();
+      abortWebOtpListener();
     }
   }
 
-  function maybeShowBrowserOtpNotification(msgText) {
-    try {
-      if (!("Notification" in window)) return;
-      if (Notification.permission === "granted") {
-        new Notification("BeejSutra SMS OTP", { body: msgText, icon: "/static/images/icons/icon-192.png" });
-      }
-    } catch (_) {}
+  function abortWebOtpListener() {
+    if (state.webOtpAbort) {
+      try { state.webOtpAbort.abort(); } catch (_) {}
+      state.webOtpAbort = null;
+    }
+  }
+
+  function startWebOtpListener() {
+    abortWebOtpListener();
+    if (!("OTPCredential" in window) || !navigator.credentials || typeof navigator.credentials.get !== "function") {
+      return;
+    }
+    if (typeof AbortController === "undefined") return;
+    const ac = new AbortController();
+    state.webOtpAbort = ac;
+    navigator.credentials
+      .get({ otp: { transport: ["sms"] }, signal: ac.signal })
+      .then((credential) => {
+        if (!credential || !credential.code) return;
+        const code = String(credential.code).replace(/\D/g, "").slice(0, 6);
+        if (code.length === 6) {
+          setOtpBoxesValue(code);
+          verifyOtpCode();
+        }
+      })
+      .catch(() => {
+        // Ignored cleanly if aborted, unsupported over non-HTTPS, or user cancels
+      });
   }
 
   async function sendOtpCode(isResend = false) {
@@ -429,12 +457,6 @@
     if (isResend && resendBtn) resendBtn.disabled = true;
 
     try {
-      if ("Notification" in window && Notification.permission === "default") {
-        Notification.requestPermission().catch(() => {});
-      }
-    } catch (_) {}
-
-    try {
       const resp = await apiPost("/api/auth/send-otp", {
         name: nameVal,
         mobile: mobile10,
@@ -449,24 +471,16 @@
       document.getElementById("otp-phone-display").textContent = `${cc} ${state.otpPhone10}`;
       setOtpBoxesValue("");
 
-      const banner = document.getElementById("free-sms-banner");
-      const msgEl = document.getElementById("free-sms-text");
-      if (resp.delivery && resp.delivery.otp) {
-        state.otpDeliveryCode = resp.delivery.otp;
-        if (msgEl) msgEl.textContent = resp.delivery.message || `Your OTP is ${resp.delivery.otp}`;
-        if (banner) banner.style.display = "block";
-        maybeShowBrowserOtpNotification(resp.delivery.message || `BeejSutra OTP: ${resp.delivery.otp}`);
-      } else if (banner) {
-        banner.style.display = "none";
-      }
-
       showAuthStep("otp");
       startOtpTimers(resp.expires_in_seconds || 180, resp.resend_cooldown_seconds || 20);
+      startWebOtpListener();
       showToast(t("otp_sent_toast"));
       const firstBox = getOtpBoxes()[0];
       if (firstBox) setTimeout(() => firstBox.focus(), 60);
     } catch (err) {
-      showAuthError(err.message || "Unable to send OTP. Please try again.");
+      const errMsg = err.message || "Unable to send OTP. Please try again.";
+      const missingGateway = /gateway is not configured/i.test(errMsg);
+      showAuthError(errMsg, missingGateway);
       if (isResend) updateOtpTimersUI();
     } finally {
       btn.disabled = false;
@@ -508,8 +522,8 @@
       });
 
       clearOtpTimers();
+      abortWebOtpListener();
       state.otpChallengeId = "";
-      state.otpDeliveryCode = "";
       state.farmer = resp.farmer;
       if (resp.session_token) {
         state.sessionToken = resp.session_token;
@@ -542,10 +556,10 @@
   async function logoutFarmer() {
     try { await apiPost("/api/auth/logout", {}); } catch (_) {}
     clearOtpTimers();
+    abortWebOtpListener();
     state.farmer = null;
     state.sessionToken = "";
     state.otpChallengeId = "";
-    state.otpDeliveryCode = "";
     safeRemoveStorage("beejsutra_mobile_session");
     state.history = [];
     showAuthStep("details");
@@ -1893,11 +1907,6 @@
       document.getElementById("reg-mobile").focus();
     });
     document.getElementById("btn-resend-otp").addEventListener("click", () => sendOtpCode(true));
-    document.getElementById("btn-autofill-otp").addEventListener("click", () => {
-      if (!state.otpDeliveryCode) return;
-      setOtpBoxesValue(state.otpDeliveryCode);
-      verifyOtpCode();
-    });
 
     const otpBoxes = getOtpBoxes();
     otpBoxes.forEach((box, idx) => {

@@ -461,47 +461,38 @@ html, body {
   font-weight: 800;
 }
 
-.free-sms-banner {
+.sms-inbox-notice {
   background: #EDF6EC;
   border: 1.5px solid #88B87E;
   border-radius: 14px;
-  padding: 10px 12px;
+  padding: 11px 13px;
   margin-bottom: 14px;
-  box-shadow: 0 4px 12px rgba(27, 59, 43, 0.08);
+  box-shadow: 0 4px 12px rgba(27, 59, 43, 0.06);
 }
 
-.free-sms-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 5px;
-}
-
-.free-sms-badge {
-  font-size: 0.72rem;
+.sms-inbox-title {
+  font-size: 0.82rem;
   font-weight: 800;
   color: var(--forest);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  margin-bottom: 3px;
 }
 
-.autofill-otp-btn {
-  border: none;
-  border-radius: 999px;
-  background: var(--forest);
-  color: var(--white);
-  font-size: 0.74rem;
-  font-weight: 800;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-
-.free-sms-msg {
-  font-size: 0.84rem;
+.sms-inbox-desc {
+  font-size: 0.78rem;
   color: var(--forest);
-  font-weight: 700;
-  line-height: 1.35;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sms-setup-notice {
+  margin-top: 10px;
+  background: #FFF9EB;
+  border: 1.5px solid #E5B94C;
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: #5C4305;
+  font-size: 0.78rem;
+  line-height: 1.45;
 }
 
 .otp-boxes-row {

@@ -72,6 +72,14 @@
     speechDetected: false,
     lastLoudTime: 0,
     deferredInstallPrompt: null,
+    otpChallengeId: "",
+    otpPhone10: "",
+    otpCountryCode: "+91",
+    otpDeliveryCode: "",
+    otpExpiresAtMs: 0,
+    otpResendUntilMs: 0,
+    otpTimerId: null,
+    otpVerifying: false,
   };
 
   function t(key) {
@@ -165,6 +173,8 @@
     renderVoiceSamples();
     renderVoiceSettings();
     updateTtsButton();
+    updateMobileDigitCount();
+    updateOtpTimersUI();
 
     if (state.currentScreen === "screen-recommend") renderWeatherAndRecs();
     if (state.currentScreen === "screen-buy-seeds") renderCatalog();
@@ -238,7 +248,7 @@
     else navigateTo("screen-home", false);
   }
 
-  /* ---- Direct Farmer Registration & Login (No OTP) ---- */
+  /* ---- Farmer Registration & Free 10-Digit OTP Verification ---- */
   function showAuthError(msg) {
     const box = document.getElementById("auth-error-box");
     if (!box) return;
@@ -251,69 +261,295 @@
     box.style.display = "block";
   }
 
-  function extractMobile10(rawInput) {
-    const allDigits = (rawInput || "").replace(/\D/g, "");
-    if (allDigits.length < 10) return "";
-    // Accepts 9876543210, 09876543210, +91 98765 43210, or 919876543210 reliably
-    return allDigits.slice(-10);
+  function extractMobile10(rawInput, countryCode = "+91") {
+    const digits = (rawInput || "").replace(/\D/g, "");
+    const ccDigits = (countryCode || "+91").replace(/\D/g, "") || "91";
+    if (digits.length === 10) return digits === "0000000000" ? "" : digits;
+    if (digits.length === 11 && digits.startsWith("0")) {
+      const ten = digits.slice(1);
+      return ten === "0000000000" ? "" : ten;
+    }
+    if (digits.length === 10 + ccDigits.length && digits.startsWith(ccDigits)) {
+      const ten = digits.slice(ccDigits.length);
+      return ten === "0000000000" ? "" : ten;
+    }
+    return "";
   }
 
-  async function loginFarmer() {
+  function updateMobileDigitCount() {
+    const mobileEl = document.getElementById("reg-mobile");
+    const badgeEl = document.getElementById("mobile-digit-count");
+    if (!mobileEl || !badgeEl) return;
+    const rawDigits = (mobileEl.value || "").replace(/\D/g, "");
+    const cc = (document.getElementById("reg-country-code")?.value || "+91").replace(/\D/g, "") || "91";
+    let displayLen = rawDigits.length;
+    if (rawDigits.length === 11 && rawDigits.startsWith("0")) displayLen = 10;
+    else if (rawDigits.length === 10 + cc.length && rawDigits.startsWith(cc)) displayLen = 10;
+    const valid = extractMobile10(mobileEl.value, "+" + cc).length === 10;
+    badgeEl.textContent = valid ? `10/10 ✓` : `${displayLen}/10 ${t("digits_suffix")}`;
+    badgeEl.classList.toggle("valid", valid);
+    badgeEl.classList.toggle("invalid", !valid && displayLen > 10);
+  }
+
+  function prefillRememberedFarmer() {
+    const savedMobile = safeGetStorage("beejsutra_remembered_mobile", "");
+    const savedName = safeGetStorage("beejsutra_remembered_name", "");
+    const savedVillage = safeGetStorage("beejsutra_remembered_village", "");
+    const savedCc = safeGetStorage("beejsutra_remembered_cc", "+91");
+    const nameEl = document.getElementById("reg-name");
+    const villageEl = document.getElementById("reg-village");
+    const ccEl = document.getElementById("reg-country-code");
+    const mobileEl = document.getElementById("reg-mobile");
+    if (ccEl && savedCc) ccEl.value = savedCc;
+    if (nameEl && !nameEl.value && savedName) nameEl.value = savedName;
+    if (villageEl && !villageEl.value && savedVillage) villageEl.value = savedVillage;
+    if (mobileEl && !mobileEl.value && savedMobile) mobileEl.value = savedMobile;
+    updateMobileDigitCount();
+  }
+
+  function getOtpBoxes() {
+    return Array.from(document.querySelectorAll("#otp-inputs-row .otp-box"));
+  }
+
+  function getEnteredOtp() {
+    return getOtpBoxes().map((b) => (b.value || "").replace(/\D/g, "")).join("");
+  }
+
+  function setOtpBoxesValue(codeStr) {
+    const digits = (codeStr || "").replace(/\D/g, "").slice(0, 6);
+    const boxes = getOtpBoxes();
+    boxes.forEach((box, idx) => {
+      box.value = digits[idx] || "";
+    });
+  }
+
+  function clearOtpTimers() {
+    if (state.otpTimerId) {
+      clearInterval(state.otpTimerId);
+      state.otpTimerId = null;
+    }
+  }
+
+  function updateOtpTimersUI() {
+    const expEl = document.getElementById("otp-expiry-text");
+    const resendBtn = document.getElementById("btn-resend-otp");
+    if (!expEl || !resendBtn) return;
+
+    const now = Date.now();
+    const expRem = Math.max(0, Math.ceil((state.otpExpiresAtMs - now) / 1000));
+    if (state.otpExpiresAtMs > 0) {
+      if (expRem > 0) {
+        const mm = String(Math.floor(expRem / 60)).padStart(2, "0");
+        const ss = String(expRem % 60).padStart(2, "0");
+        expEl.textContent = t("otp_valid_label").replace("{time}", `${mm}:${ss}`);
+        expEl.style.color = "var(--text-muted)";
+      } else {
+        expEl.textContent = t("otp_expired_label");
+        expEl.style.color = "var(--danger)";
+      }
+    }
+
+    const resRem = Math.max(0, Math.ceil((state.otpResendUntilMs - now) / 1000));
+    if (resRem > 0) {
+      resendBtn.disabled = true;
+      resendBtn.textContent = t("resend_wait_label").replace("{sec}", resRem);
+    } else {
+      resendBtn.disabled = false;
+      resendBtn.textContent = t("resend_otp_btn");
+    }
+  }
+
+  function startOtpTimers(expiresSec, cooldownSec) {
+    clearOtpTimers();
+    const now = Date.now();
+    state.otpExpiresAtMs = now + (expiresSec || 180) * 1000;
+    state.otpResendUntilMs = now + (cooldownSec || 20) * 1000;
+    updateOtpTimersUI();
+    state.otpTimerId = setInterval(() => {
+      updateOtpTimersUI();
+      if (Date.now() > state.otpExpiresAtMs && Date.now() > state.otpResendUntilMs) {
+        clearOtpTimers();
+      }
+    }, 1000);
+  }
+
+  function showAuthStep(step) {
+    const detailsEl = document.getElementById("auth-step-details");
+    const otpEl = document.getElementById("auth-step-otp");
+    if (!detailsEl || !otpEl) return;
+    if (step === "otp") {
+      detailsEl.style.display = "none";
+      otpEl.style.display = "block";
+    } else {
+      otpEl.style.display = "none";
+      detailsEl.style.display = "block";
+      clearOtpTimers();
+    }
+  }
+
+  function maybeShowBrowserOtpNotification(msgText) {
+    try {
+      if (!("Notification" in window)) return;
+      if (Notification.permission === "granted") {
+        new Notification("BeejSutra SMS OTP", { body: msgText, icon: "/static/images/icons/icon-192.png" });
+      }
+    } catch (_) {}
+  }
+
+  async function sendOtpCode(isResend = false) {
     showAuthError("");
     const nameInput = document.getElementById("reg-name");
     const mobileInput = document.getElementById("reg-mobile");
-    const villageInput = document.getElementById("reg-village");
+    const cc = document.getElementById("reg-country-code").value || "+91";
 
     const nameVal = (nameInput.value || "").trim();
-    const mobile10 = extractMobile10(mobileInput.value);
-    const cc = document.getElementById("reg-country-code").value || "+91";
-    const villageVal = (villageInput.value || "").trim();
+    const mobile10 = extractMobile10(mobileInput.value, cc);
 
     if (!nameVal) {
+      showAuthStep("details");
       showAuthError(t("err_name_required"));
       nameInput.focus();
       return;
     }
     if (mobile10.length !== 10) {
+      showAuthStep("details");
       showAuthError(t("err_mobile_invalid"));
       mobileInput.focus();
       return;
     }
 
-    const btn = document.getElementById("btn-login");
+    // Normalize input field cleanly to exact 10 digits
+    mobileInput.value = mobile10;
+    updateMobileDigitCount();
+
+    const btn = document.getElementById("btn-send-otp");
+    const resendBtn = document.getElementById("btn-resend-otp");
     btn.disabled = true;
-    btn.textContent = t("logging_in_btn");
+    btn.textContent = t("sending_otp_btn");
+    if (isResend && resendBtn) resendBtn.disabled = true;
 
     try {
-      const resp = await apiPost("/api/auth/login", {
+      if ("Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch (_) {}
+
+    try {
+      const resp = await apiPost("/api/auth/send-otp", {
         name: nameVal,
         mobile: mobile10,
         country_code: cc,
-        village: villageVal,
         preferred_lang: state.lang,
       });
 
+      state.otpChallengeId = resp.challenge_id || "";
+      state.otpPhone10 = resp.mobile_10 || mobile10;
+      state.otpCountryCode = cc;
+
+      document.getElementById("otp-phone-display").textContent = `${cc} ${state.otpPhone10}`;
+      setOtpBoxesValue("");
+
+      const banner = document.getElementById("free-sms-banner");
+      const msgEl = document.getElementById("free-sms-text");
+      if (resp.delivery && resp.delivery.otp) {
+        state.otpDeliveryCode = resp.delivery.otp;
+        if (msgEl) msgEl.textContent = resp.delivery.message || `Your OTP is ${resp.delivery.otp}`;
+        if (banner) banner.style.display = "block";
+        maybeShowBrowserOtpNotification(resp.delivery.message || `BeejSutra OTP: ${resp.delivery.otp}`);
+      } else if (banner) {
+        banner.style.display = "none";
+      }
+
+      showAuthStep("otp");
+      startOtpTimers(resp.expires_in_seconds || 180, resp.resend_cooldown_seconds || 20);
+      showToast(t("otp_sent_toast"));
+      const firstBox = getOtpBoxes()[0];
+      if (firstBox) setTimeout(() => firstBox.focus(), 60);
+    } catch (err) {
+      showAuthError(err.message || "Unable to send OTP. Please try again.");
+      if (isResend) updateOtpTimersUI();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = t("send_otp_btn");
+    }
+  }
+
+  async function verifyOtpCode() {
+    if (state.otpVerifying) return;
+    showAuthError("");
+
+    const nameVal = (document.getElementById("reg-name").value || "").trim();
+    const villageVal = (document.getElementById("reg-village").value || "").trim();
+    const cc = state.otpCountryCode || document.getElementById("reg-country-code").value || "+91";
+    const mobile10 = state.otpPhone10 || extractMobile10(document.getElementById("reg-mobile").value, cc);
+    const otpCode = getEnteredOtp();
+
+    if (otpCode.length !== 6) {
+      showAuthError(t("err_otp_incomplete"));
+      const firstEmpty = getOtpBoxes().find((b) => !b.value) || getOtpBoxes()[0];
+      if (firstEmpty) firstEmpty.focus();
+      return;
+    }
+
+    const btn = document.getElementById("btn-verify-otp");
+    state.otpVerifying = true;
+    btn.disabled = true;
+    btn.textContent = t("verifying_otp_btn");
+
+    try {
+      const resp = await apiPost("/api/auth/verify-otp", {
+        name: nameVal,
+        village: villageVal,
+        mobile: mobile10,
+        country_code: cc,
+        preferred_lang: state.lang,
+        challenge_id: state.otpChallengeId,
+        otp: otpCode,
+      });
+
+      clearOtpTimers();
+      state.otpChallengeId = "";
+      state.otpDeliveryCode = "";
       state.farmer = resp.farmer;
       if (resp.session_token) {
         state.sessionToken = resp.session_token;
         safeSetStorage("beejsutra_mobile_session", resp.session_token);
       }
+      // Remember the farmer's verified 10-digit number for future sign-ins
+      safeSetStorage("beejsutra_remembered_mobile", resp.verified_mobile || mobile10);
+      safeSetStorage("beejsutra_remembered_name", nameVal);
+      if (villageVal) safeSetStorage("beejsutra_remembered_village", villageVal);
+      safeSetStorage("beejsutra_remembered_cc", cc);
+
+      showAuthStep("details");
       navigateTo("screen-home", false);
       checkInitialLocationFlow();
     } catch (err) {
-      showAuthError(err.message || "Sign in failed. Please try again.");
+      const rowEl = document.getElementById("otp-inputs-row");
+      if (rowEl) {
+        rowEl.classList.remove("shake");
+        void rowEl.offsetWidth;
+        rowEl.classList.add("shake");
+      }
+      showAuthError(err.message || "OTP verification failed.");
     } finally {
+      state.otpVerifying = false;
       btn.disabled = false;
-      btn.textContent = t("login_btn");
+      btn.textContent = t("verify_otp_btn");
     }
   }
 
   async function logoutFarmer() {
     try { await apiPost("/api/auth/logout", {}); } catch (_) {}
+    clearOtpTimers();
     state.farmer = null;
     state.sessionToken = "";
+    state.otpChallengeId = "";
+    state.otpDeliveryCode = "";
     safeRemoveStorage("beejsutra_mobile_session");
     state.history = [];
+    showAuthStep("details");
+    prefillRememberedFarmer();
     navigateTo("screen-auth", false);
   }
 
@@ -1626,10 +1862,81 @@
     document.getElementById("btn-install-top").addEventListener("click", triggerInstall);
     document.getElementById("btn-install-banner").addEventListener("click", triggerInstall);
 
-    // Direct Sign-In (Zero OTP)
+    // 10-Digit Mobile + Free 6-Digit OTP Auth Events
+    const mobileEl = document.getElementById("reg-mobile");
+    mobileEl.addEventListener("input", () => {
+      const digitsOnly = mobileEl.value.replace(/\D/g, "");
+      const ccDigits = (document.getElementById("reg-country-code").value || "+91").replace(/\D/g, "") || "91";
+      // Auto-strip pasted +91 / 91 or leading 0 prefix if valid length, keep user typing digits clean
+      if (digitsOnly.length === 10 + ccDigits.length && digitsOnly.startsWith(ccDigits)) {
+        mobileEl.value = digitsOnly.slice(ccDigits.length);
+      } else if (digitsOnly.length === 11 && digitsOnly.startsWith("0")) {
+        mobileEl.value = digitsOnly.slice(1);
+      } else {
+        mobileEl.value = digitsOnly;
+      }
+      updateMobileDigitCount();
+    });
+    document.getElementById("reg-country-code").addEventListener("change", updateMobileDigitCount);
+
     document.getElementById("auth-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      loginFarmer();
+      sendOtpCode(false);
+    });
+    document.getElementById("otp-verify-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      verifyOtpCode();
+    });
+    document.getElementById("btn-edit-mobile").addEventListener("click", () => {
+      showAuthError("");
+      showAuthStep("details");
+      document.getElementById("reg-mobile").focus();
+    });
+    document.getElementById("btn-resend-otp").addEventListener("click", () => sendOtpCode(true));
+    document.getElementById("btn-autofill-otp").addEventListener("click", () => {
+      if (!state.otpDeliveryCode) return;
+      setOtpBoxesValue(state.otpDeliveryCode);
+      verifyOtpCode();
+    });
+
+    const otpBoxes = getOtpBoxes();
+    otpBoxes.forEach((box, idx) => {
+      box.addEventListener("input", (e) => {
+        const clean = (e.target.value || "").replace(/\D/g, "");
+        if (clean.length > 1) {
+          setOtpBoxesValue(clean);
+          const filled = getEnteredOtp();
+          if (filled.length === 6) verifyOtpCode();
+          else if (otpBoxes[Math.min(5, clean.length)]) otpBoxes[Math.min(5, clean.length)].focus();
+          return;
+        }
+        e.target.value = clean;
+        if (clean && idx < 5) {
+          otpBoxes[idx + 1].focus();
+        }
+        if (getEnteredOtp().length === 6) {
+          verifyOtpCode();
+        }
+      });
+      box.addEventListener("keydown", (e) => {
+        if (e.key === "Backspace" && !box.value && idx > 0) {
+          otpBoxes[idx - 1].value = "";
+          otpBoxes[idx - 1].focus();
+        } else if (e.key === "ArrowLeft" && idx > 0) {
+          otpBoxes[idx - 1].focus();
+        } else if (e.key === "ArrowRight" && idx < 5) {
+          otpBoxes[idx + 1].focus();
+        }
+      });
+      box.addEventListener("paste", (e) => {
+        const pasted = (e.clipboardData && e.clipboardData.getData("text")) || "";
+        const digits = pasted.replace(/\D/g, "");
+        if (digits.length >= 2) {
+          e.preventDefault();
+          setOtpBoxesValue(digits);
+          if (getEnteredOtp().length === 6) verifyOtpCode();
+        }
+      });
     });
 
     // Home 3 Primary Actions
@@ -1805,10 +2112,14 @@
         navigateTo("screen-home", false);
         checkInitialLocationFlow();
       } else {
+        prefillRememberedFarmer();
+        showAuthStep("details");
         navigateTo("screen-auth", false);
       }
     } catch (err) {
       showToast("Unable to connect to BeejSutra Mobile server.");
+      prefillRememberedFarmer();
+      showAuthStep("details");
       navigateTo("screen-auth", false);
     }
 

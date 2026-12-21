@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -50,6 +51,30 @@ class BeejSutraMobileTests(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=12) as resp:
             return resp.status, resp.headers.get("Content-Type", ""), resp.read()
 
+    def _authenticate_via_otp(
+        self, name: str = "Ramesh Patel", mobile: str = "9876543210", village: str = "Anand, Gujarat"
+    ) -> str:
+        _, _, s_body = self._request(
+            "/api/auth/send-otp",
+            method="POST",
+            payload={"name": name, "mobile": mobile, "country_code": "+91", "preferred_lang": "en"},
+        )
+        sent = json.loads(s_body.decode("utf-8"))
+        _, _, v_body = self._request(
+            "/api/auth/verify-otp",
+            method="POST",
+            payload={
+                "name": name,
+                "mobile": mobile,
+                "country_code": "+91",
+                "village": village,
+                "preferred_lang": "en",
+                "challenge_id": sent["challenge_id"],
+                "otp": sent["delivery"]["otp"],
+            },
+        )
+        return json.loads(v_body.decode("utf-8"))["session_token"]
+
     def test_pwa_manifest_sw_icons_and_clean_redesigned_html(self) -> None:
         status, _, body = self._request("/")
         self.assertEqual(status, 200)
@@ -58,9 +83,13 @@ class BeejSutraMobileTests(unittest.TestCase):
         self.assertIn("SELL CROPS", html)
         self.assertIn("LOCATION-BASED SEED RECOMMENDATION", html)
         self.assertIn("cat-pills-wrap", html)
-        self.assertIn("btn-login", html)
+        self.assertIn("btn-send-otp", html)
+        self.assertIn("btn-verify-otp", html)
+        self.assertIn("otp-box", html)
+        self.assertIn("qr-payment-box", html)
+        self.assertIn("cash-payment-box", html)
+        self.assertIn("voice-lang-pills", html)
         self.assertNotIn("CHECK SOIL", html)
-        self.assertNotIn("otp-digit-box", html)
         self.assertNotIn("firebase-setup-box", html)
 
         # Legacy /admin-otp path redirects back to app root
@@ -100,7 +129,7 @@ class BeejSutraMobileTests(unittest.TestCase):
             s_status, _, _ = self._request(seed["image"])
             self.assertEqual(s_status, 200)
 
-    def test_direct_auth_validation_and_session_lifecycle(self) -> None:
+    def test_otp_auth_validation_resend_expiry_and_session_lifecycle(self) -> None:
         # Unauthenticated protected calls must fail with 401
         for protected_path in ("/api/orders", "/api/sales"):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -108,19 +137,81 @@ class BeejSutraMobileTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 401)
             ctx.exception.close()
 
-        # Invalid mobile / missing name returns 400
-        with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
-            self._request(
-                "/api/auth/login",
-                method="POST",
-                payload={"name": "Ramesh", "mobile": "12345"},
-            )
-        self.assertEqual(bad_ctx.exception.code, 400)
-        bad_ctx.exception.close()
+        # Legacy unverified login endpoint is blocked cleanly
+        with self.assertRaises(urllib.error.HTTPError) as legacy_ctx:
+            self._request("/api/auth/login", method="POST", payload={"name": "Ramesh", "mobile": "9876543210"})
+        self.assertEqual(legacy_ctx.exception.code, 403)
+        legacy_ctx.exception.close()
 
-        # Valid 1-tap login succeeds immediately without OTP
-        status, _, body = self._request(
-            "/api/auth/login",
+        # Strict 10-digit mobile validation rejects 9 digits, 11 non-prefixed digits, and missing name
+        for bad_payload in (
+            {"name": "Ramesh", "mobile": "123456789"},
+            {"name": "Ramesh", "mobile": "98765432105"},
+            {"name": "Ramesh", "mobile": "0000000000"},
+            {"name": "", "mobile": "9876543210"},
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+                self._request("/api/auth/send-otp", method="POST", payload=bad_payload)
+            self.assertEqual(bad_ctx.exception.code, 400)
+            bad_ctx.exception.close()
+
+        # Send dynamic 6-digit OTP for exact 10-digit mobile number
+        status, _, s_body = self._request(
+            "/api/auth/send-otp",
+            method="POST",
+            payload={"name": "Ramesh Patel", "mobile": "9876543210", "country_code": "+91", "preferred_lang": "gu"},
+        )
+        self.assertEqual(status, 200)
+        first = json.loads(s_body.decode("utf-8"))
+        first_otp = first["delivery"]["otp"]
+        self.assertRegex(first_otp, r"^\d{6}$")
+
+        # Incorrect OTP decrements attempts_left
+        wrong_otp = "000000" if first_otp != "000000" else "111111"
+        with self.assertRaises(urllib.error.HTTPError) as wrong_ctx:
+            self._request(
+                "/api/auth/verify-otp",
+                method="POST",
+                payload={
+                    "name": "Ramesh Patel",
+                    "mobile": "9876543210",
+                    "challenge_id": first["challenge_id"],
+                    "otp": wrong_otp,
+                },
+            )
+        self.assertEqual(wrong_ctx.exception.code, 400)
+        wrong_payload = json.loads(wrong_ctx.exception.read().decode("utf-8"))
+        self.assertEqual(wrong_payload["attempts_left"], 4)
+        wrong_ctx.exception.close()
+
+        # Resend after 2s cooldown generates a fresh challenge & invalidates the old challenge
+        time.sleep(2.1)
+        _, _, r_body = self._request(
+            "/api/auth/send-otp",
+            method="POST",
+            payload={"name": "Ramesh Patel", "mobile": "+91 98765 43210", "country_code": "+91"},
+        )
+        resent = json.loads(r_body.decode("utf-8"))
+        self.assertNotEqual(resent["challenge_id"], first["challenge_id"])
+
+        # Old challenge is now invalidated even with old OTP
+        with self.assertRaises(urllib.error.HTTPError) as stale_ctx:
+            self._request(
+                "/api/auth/verify-otp",
+                method="POST",
+                payload={
+                    "name": "Ramesh Patel",
+                    "mobile": "9876543210",
+                    "challenge_id": first["challenge_id"],
+                    "otp": first_otp,
+                },
+            )
+        self.assertEqual(stale_ctx.exception.code, 400)
+        stale_ctx.exception.close()
+
+        # Verifying newest OTP logs in and issues persistent session
+        v_status, _, v_body = self._request(
+            "/api/auth/verify-otp",
             method="POST",
             payload={
                 "name": "Ramesh Patel",
@@ -128,14 +219,15 @@ class BeejSutraMobileTests(unittest.TestCase):
                 "country_code": "+91",
                 "village": "Anand, Gujarat",
                 "preferred_lang": "gu",
+                "challenge_id": resent["challenge_id"],
+                "otp": resent["delivery"]["otp"],
             },
         )
-        self.assertEqual(status, 200)
-        auth_data = json.loads(body.decode("utf-8"))
+        self.assertEqual(v_status, 200)
+        auth_data = json.loads(v_body.decode("utf-8"))
         token = auth_data["session_token"]
         self.assertTrue(token)
-        self.assertEqual(auth_data["farmer"]["name"], "Ramesh Patel")
-        self.assertEqual(auth_data["farmer"]["phone_e164"], "+919876543210")
+        self.assertEqual(auth_data["farmer"]["mobile"], "9876543210")
 
         # Persistent session check (including stale/malformed cookie paired with valid Bearer token)
         req_me = urllib.request.Request(
@@ -150,26 +242,13 @@ class BeejSutraMobileTests(unittest.TestCase):
         self.assertTrue(me["authenticated"])
         self.assertEqual(me["farmer"]["mobile"], "9876543210")
 
-        # Formatted Indian mobile (+91 with spaces) normalizes cleanly
-        _, _, fmt_body = self._request(
-            "/api/auth/login",
-            method="POST",
-            payload={"name": "Ramesh Patel", "mobile": "+91 98765 43210", "village": "Anand"},
-        )
-        self.assertEqual(json.loads(fmt_body.decode("utf-8"))["farmer"]["mobile"], "9876543210")
-
         # Logout invalidates session
         self._request("/api/auth/logout", method="POST", payload={}, token=token)
         _, _, me_after = self._request("/api/auth/me", token=token)
         self.assertFalse(json.loads(me_after.decode("utf-8"))["authenticated"])
 
     def test_buy_cancel_return_sell_and_weather_fallback_flows(self) -> None:
-        _, _, body = self._request(
-            "/api/auth/login",
-            method="POST",
-            payload={"name": "Ramesh Patel", "mobile": "9876543210", "village": "Anand, Gujarat"},
-        )
-        token = json.loads(body.decode("utf-8"))["session_token"]
+        token = self._authenticate_via_otp()
 
         # 1. Mocked Weather Response + Weather Recommendation Ranking + Error Fallback check
         sample_weather = {

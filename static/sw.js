@@ -1,5 +1,5 @@
 /* BeejSutra Mobile PWA Service Worker */
-const CACHE_NAME = "beejsutra-mobile-v8";
+const CACHE_NAME = "beejsutra-mobile-v9";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",

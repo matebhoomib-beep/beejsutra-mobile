@@ -416,6 +416,157 @@ html, body {
   flex-shrink: 0;
 }
 
+.mobile-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.digit-count-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #EFF3E8;
+  color: var(--text-muted);
+}
+
+.digit-count-badge.valid {
+  background: #E1F2E4;
+  color: var(--success);
+}
+
+.digit-count-badge.invalid {
+  background: #FCEAE7;
+  color: var(--danger);
+}
+
+.otp-target-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--card-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.otp-change-btn {
+  background: var(--white);
+  color: var(--forest);
+  border-color: var(--border);
+  font-weight: 800;
+}
+
+.free-sms-banner {
+  background: #EDF6EC;
+  border: 1.5px solid #88B87E;
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  box-shadow: 0 4px 12px rgba(27, 59, 43, 0.08);
+}
+
+.free-sms-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.free-sms-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--forest);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.autofill-otp-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--forest);
+  color: var(--white);
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.free-sms-msg {
+  font-size: 0.84rem;
+  color: var(--forest);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.otp-boxes-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.otp-box {
+  width: 100%;
+  height: 52px;
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-bg);
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--forest);
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.otp-box:focus {
+  border-color: var(--gold);
+  background: var(--white);
+  box-shadow: 0 0 0 3px rgba(201, 152, 44, 0.2);
+  transform: translateY(-1px);
+}
+
+.otp-boxes-row.shake {
+  animation: otpShake 0.35s ease;
+}
+
+@keyframes otpShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  75% { transform: translateX(6px); }
+}
+
+.otp-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.otp-resend-link {
+  border: none;
+  background: transparent;
+  color: var(--forest);
+  font-size: 0.84rem;
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.otp-resend-link:disabled {
+  color: var(--text-muted);
+  text-decoration: none;
+  cursor: not-allowed;
+}
+
 .alert-box {
   padding: 11px 13px;
   border-radius: 12px;

@@ -1,15 +1,20 @@
 """HTTP server, session management, and Open-Meteo REST APIs for BeejSutra Mobile PWA."""
 
 import base64
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
+from datetime import datetime, timedelta
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, quote_plus, urlparse
+import urllib.request
 
 from .database import MobileDatabase
 from .seed_catalog import get_all_seeds, get_seed_by_id
@@ -91,12 +96,49 @@ def _build_upi_qr_svg(amount: float) -> str:
         )
 
 
-def normalize_phone_digits(phone: str) -> str:
-    """Extract last 10 Indian mobile digits from a phone string."""
-    digits = re.sub(r"\D", "", phone or "")
-    if len(digits) > 10:
-        digits = digits[-10:]
-    return digits
+def normalize_phone_digits(phone: str, country_code: str = "+91") -> str:
+    """Strictly validate and normalize an Indian/mobile phone string to exact 10 digits."""
+    raw = (phone or "").strip()
+    digits = re.sub(r"\D", "", raw)
+    cc_digits = re.sub(r"\D", "", country_code or "+91") or "91"
+    if len(digits) == 10:
+        return "" if digits == "0000000000" else digits
+    if len(digits) == 11 and digits.startswith("0"):
+        ten = digits[1:]
+        return "" if ten == "0000000000" else ten
+    if len(digits) == 10 + len(cc_digits) and digits.startswith(cc_digits):
+        ten = digits[len(cc_digits):]
+        return "" if ten == "0000000000" else ten
+    return ""
+
+
+def _hash_otp_code(salt: str, otp_code: str) -> str:
+    return hashlib.sha256(f"{salt}:{otp_code}".encode("utf-8")).hexdigest()
+
+
+def _format_free_otp_sms(phone_e164: str, otp_code: str, lang: str) -> str:
+    if lang == "hi":
+        return f"BeejSutra: आपका मोबाइल सत्यापन OTP {otp_code} है ({phone_e164})। यह 3 मिनट के लिए वैध है।"
+    if lang == "gu":
+        return f"BeejSutra: તમારો મોબાઇલ વેરિફિકેશન OTP {otp_code} છે ({phone_e164}). 3 મિનિટ માટે માન્ય છે."
+    return f"BeejSutra: Your 6-digit verification OTP for {phone_e164} is {otp_code}. Valid for 3 minutes."
+
+
+def _optional_ntfy_push(phone_e164: str, sms_text: str) -> None:
+    """Optional zero-cost ntfy.sh push notification if BEEJSUTRA_NTFY_TOPIC env var is set."""
+    topic = os.environ.get("BEEJSUTRA_NTFY_TOPIC", "").strip()
+    if not topic:
+        return
+    try:
+        req = urllib.request.Request(
+            f"https://ntfy.sh/{topic}",
+            data=sms_text.encode("utf-8"),
+            headers={"Title": f"BeejSutra OTP ({phone_e164})", "Priority": "high"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=3)
+    except Exception:
+        pass
 
 
 class MobileHTTPServer(ThreadingHTTPServer):
@@ -322,7 +364,87 @@ def _make_handler(app: MobileApplication):
                 self._send_json(data, status=400)
                 return
 
-            if path == "/api/auth/login":
+            if path == "/api/auth/send-otp":
+                name = str(data.get("name", "")).strip()
+                mobile_raw = str(data.get("mobile", "")).strip()
+                country_code = str(data.get("country_code", "+91")).strip() or "+91"
+                if not country_code.startswith("+"):
+                    country_code = f"+{country_code}"
+                lang = str(data.get("preferred_lang", "en"))
+
+                if not name:
+                    self._send_json({"error": "Farmer name is required."}, status=400)
+                    return
+
+                mobile_10 = normalize_phone_digits(mobile_raw, country_code=country_code)
+                if len(mobile_10) != 10:
+                    self._send_json(
+                        {"error": "Please enter a valid 10-digit mobile number."},
+                        status=400,
+                    )
+                    return
+
+                phone_e164 = f"{country_code}{mobile_10}"
+                cutoff = (datetime.now() - timedelta(minutes=15)).isoformat(timespec="seconds")
+                rate = app.db.get_otp_rate_info(phone_e164, cutoff)
+                if rate["count_in_window"] >= 10:
+                    self._send_json(
+                        {"error": "Too many OTP requests for this number. Please try again in 15 minutes."},
+                        status=429,
+                    )
+                    return
+                if rate["latest_created_at"]:
+                    try:
+                        elapsed = (datetime.now() - datetime.fromisoformat(rate["latest_created_at"])).total_seconds()
+                    except ValueError:
+                        elapsed = 999
+                    if elapsed < 2:
+                        self._send_json(
+                            {"error": "OTP already sent. Please wait a few seconds before resending."},
+                            status=429,
+                        )
+                        return
+
+                otp_code = f"{secrets.randbelow(900000) + 100000:06d}"
+                otp_salt = secrets.token_hex(16)
+                otp_hash = _hash_otp_code(otp_salt, otp_code)
+                challenge_id = f"otp_{secrets.token_urlsafe(12)}"
+                expires_sec = 180
+                expires_at = (datetime.now() + timedelta(seconds=expires_sec)).isoformat(timespec="seconds")
+
+                app.db.create_otp_challenge(
+                    challenge_id=challenge_id,
+                    phone_e164=phone_e164,
+                    mobile_10=mobile_10,
+                    provider="BeejSutra Free OTP",
+                    otp_salt=otp_salt,
+                    otp_hash=otp_hash,
+                    expires_at=expires_at,
+                    max_attempts=5,
+                )
+                sms_text = _format_free_otp_sms(phone_e164, otp_code, lang)
+                _optional_ntfy_push(phone_e164, sms_text)
+                print(f"[BeejSutra Free OTP] {phone_e164} -> {otp_code} (expires in {expires_sec}s)")
+
+                self._send_json(
+                    {
+                        "challenge_id": challenge_id,
+                        "phone_e164": phone_e164,
+                        "mobile_10": mobile_10,
+                        "masked_mobile": f"{country_code} ******{mobile_10[-4:]}",
+                        "expires_in_seconds": expires_sec,
+                        "resend_cooldown_seconds": 20,
+                        "delivery": {
+                            "mode": "free_instant",
+                            "sender": "VM-BEEJST",
+                            "otp": otp_code,
+                            "message": sms_text,
+                        },
+                    }
+                )
+                return
+
+            if path == "/api/auth/verify-otp":
                 name = str(data.get("name", "")).strip()
                 mobile_raw = str(data.get("mobile", "")).strip()
                 country_code = str(data.get("country_code", "+91")).strip() or "+91"
@@ -330,22 +452,73 @@ def _make_handler(app: MobileApplication):
                     country_code = f"+{country_code}"
                 village = str(data.get("village", "")).strip()
                 lang = str(data.get("preferred_lang", "en"))
+                challenge_id = str(data.get("challenge_id", "")).strip()
+                otp_entered = re.sub(r"\D", "", str(data.get("otp", "")))
 
                 if not name:
                     self._send_json({"error": "Farmer name is required."}, status=400)
                     return
 
-                mobile_10 = normalize_phone_digits(mobile_raw)
+                mobile_10 = normalize_phone_digits(mobile_raw, country_code=country_code)
                 if len(mobile_10) != 10:
                     self._send_json({"error": "Please enter a valid 10-digit mobile number."}, status=400)
                     return
 
+                if len(otp_entered) != 6:
+                    self._send_json({"error": "Please enter the 6-digit OTP."}, status=400)
+                    return
+
                 phone_e164 = f"{country_code}{mobile_10}"
+                challenge = app.db.get_active_otp_challenge(phone_e164, challenge_id=challenge_id)
+                if not challenge:
+                    self._send_json(
+                        {"error": "OTP session expired or already used. Please tap Resend OTP."},
+                        status=400,
+                    )
+                    return
+
+                try:
+                    expires_dt = datetime.fromisoformat(challenge["expires_at"])
+                except ValueError:
+                    expires_dt = datetime.min
+                if datetime.now() > expires_dt:
+                    app.db.mark_otp_challenge_used(challenge["id"])
+                    self._send_json(
+                        {"error": "OTP has expired. Please tap Resend OTP to get a new code."},
+                        status=400,
+                    )
+                    return
+
+                if int(challenge["attempts_left"]) <= 0:
+                    app.db.mark_otp_challenge_used(challenge["id"])
+                    self._send_json(
+                        {"error": "Too many wrong OTP attempts. Please tap Resend OTP."},
+                        status=429,
+                    )
+                    return
+
+                expected_hash = _hash_otp_code(challenge["otp_salt"], otp_entered)
+                if not hmac.compare_digest(expected_hash, challenge["otp_hash"]):
+                    rem = app.db.decrement_otp_attempts(challenge["id"])
+                    if rem <= 0:
+                        app.db.mark_otp_challenge_used(challenge["id"])
+                        self._send_json(
+                            {"error": "Incorrect OTP. Maximum attempts reached — please tap Resend OTP.", "attempts_left": 0},
+                            status=429,
+                        )
+                        return
+                    self._send_json(
+                        {"error": f"Incorrect OTP. {rem} attempt(s) remaining.", "attempts_left": rem},
+                        status=400,
+                    )
+                    return
+
+                app.db.mark_otp_challenge_used(challenge["id"])
                 farmer = app.db.upsert_verified_farmer(
                     name=name,
                     mobile_10=mobile_10,
                     phone_e164=phone_e164,
-                    firebase_uid=f"direct:{phone_e164}",
+                    firebase_uid=f"otp:{phone_e164}",
                     village=village,
                     preferred_lang=lang,
                 )
@@ -354,8 +527,19 @@ def _make_handler(app: MobileApplication):
                     f"{SESSION_COOKIE}={session_token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax"
                 )
                 self._send_json(
-                    {"farmer": farmer, "session_token": session_token},
+                    {
+                        "farmer": farmer,
+                        "session_token": session_token,
+                        "verified_mobile": mobile_10,
+                    },
                     extra_headers={"Set-Cookie": cookie_val},
+                )
+                return
+
+            if path == "/api/auth/login":
+                self._send_json(
+                    {"error": "OTP verification is required. Please request and verify an OTP."},
+                    status=403,
                 )
                 return
 

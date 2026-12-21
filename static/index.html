@@ -64,38 +64,83 @@
       <!-- Main Mobile Stage -->
       <main class="app-main">
 
-        <!-- 1. FARMER REGISTRATION & LOGIN (Original Clean Card, Zero OTP) -->
+        <!-- 1. FARMER REGISTRATION & FREE 10-DIGIT OTP LOGIN -->
         <section id="screen-auth" class="screen">
           <div class="m-card" style="padding: 20px 16px;">
             <h2 class="m-heading serif" data-i18n="auth_title">Farmer Registration &amp; Login</h2>
-            <p class="m-sub" style="margin-bottom: 14px;" data-i18n="auth_subtitle">Enter your details once to access BeejSutra on your phone.</p>
+            <p class="m-sub" style="margin-bottom: 14px;" data-i18n="auth_subtitle">Enter your name and 10-digit mobile number to receive a free verification OTP.</p>
 
             <div id="auth-error-box" class="alert-box alert-error" style="display: none;"></div>
 
-            <form id="auth-form" novalidate>
-              <div class="field-group">
-                <label class="field-label" for="reg-name" data-i18n="farmer_name_label">Farmer Name *</label>
-                <input id="reg-name" class="m-input" type="text" autocomplete="name" data-i18n-placeholder="farmer_name_placeholder" placeholder="Enter your full name" />
-              </div>
-
-              <div class="field-group">
-                <label class="field-label" for="reg-village" data-i18n="village_label">Village / District</label>
-                <input id="reg-village" class="m-input" type="text" autocomplete="address-level2" data-i18n-placeholder="village_placeholder" placeholder="e.g., Anand, Gujarat" />
-              </div>
-
-              <div class="field-group">
-                <label class="field-label" for="reg-mobile" data-i18n="mobile_label">Mobile Number *</label>
-                <div class="phone-row">
-                  <select id="reg-country-code" class="country-code-box" aria-label="Country code">
-                    <option value="+91" selected>+91</option>
-                    <option value="+1">+1</option>
-                  </select>
-                  <input id="reg-mobile" class="m-input" type="tel" inputmode="tel" maxlength="18" autocomplete="tel" data-i18n-placeholder="mobile_placeholder" placeholder="10-digit mobile number" />
+            <!-- STEP 1: Details + 10-digit Mobile Number -->
+            <div id="auth-step-details">
+              <form id="auth-form" novalidate>
+                <div class="field-group">
+                  <label class="field-label" for="reg-name" data-i18n="farmer_name_label">Farmer Name *</label>
+                  <input id="reg-name" class="m-input" type="text" autocomplete="name" data-i18n-placeholder="farmer_name_placeholder" placeholder="Enter your full name" />
                 </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="reg-village" data-i18n="village_label">Village / District</label>
+                  <input id="reg-village" class="m-input" type="text" autocomplete="address-level2" data-i18n-placeholder="village_placeholder" placeholder="e.g., Anand, Gujarat" />
+                </div>
+
+                <div class="field-group">
+                  <div class="mobile-label-row">
+                    <label class="field-label" for="reg-mobile" data-i18n="mobile_label">Mobile Number (10 digits) *</label>
+                    <span id="mobile-digit-count" class="digit-count-badge">0/10</span>
+                  </div>
+                  <div class="phone-row">
+                    <select id="reg-country-code" class="country-code-box" aria-label="Country code">
+                      <option value="+91" selected>+91</option>
+                      <option value="+1">+1</option>
+                    </select>
+                    <input id="reg-mobile" class="m-input" type="tel" inputmode="numeric" maxlength="18" autocomplete="tel-national" data-i18n-placeholder="mobile_placeholder" placeholder="10-digit mobile number" />
+                  </div>
+                </div>
+
+                <button id="btn-send-otp" class="btn-primary" type="submit" style="margin-top: 6px;" data-i18n="send_otp_btn">SEND OTP</button>
+              </form>
+            </div>
+
+            <!-- STEP 2: Rapido/Uber-style 6-Digit OTP Verification -->
+            <div id="auth-step-otp" style="display: none;">
+              <div class="otp-target-bar">
+                <div>
+                  <div style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700;" data-i18n="otp_sent_to_label">6-digit OTP sent to</div>
+                  <div id="otp-phone-display" style="font-size: 1rem; font-weight: 800; color: var(--forest);">+91 9876543210</div>
+                </div>
+                <button id="btn-edit-mobile" type="button" class="mini-pill-btn otp-change-btn" data-i18n="edit_mobile_btn">Change</button>
               </div>
 
-              <button id="btn-login" class="btn-primary" type="submit" style="margin-top: 6px;" data-i18n="login_btn">LOGIN TO BEEJSUTRA</button>
-            </form>
+              <!-- Free SMS Notification Box (Instant zero-cost SMS delivery for every phone) -->
+              <div id="free-sms-banner" class="free-sms-banner" style="display: none;">
+                <div class="free-sms-top">
+                  <span class="free-sms-badge" data-i18n="free_sms_badge">SMS &bull; VM-BEEJST</span>
+                  <button id="btn-autofill-otp" type="button" class="autofill-otp-btn" data-i18n="autofill_otp_btn">Auto-Fill OTP</button>
+                </div>
+                <div id="free-sms-text" class="free-sms-msg"></div>
+              </div>
+
+              <form id="otp-verify-form" novalidate>
+                <label class="field-label" style="display: block; text-align: center; margin-bottom: 10px;" data-i18n="enter_otp_label">Enter 6-Digit OTP</label>
+                <div id="otp-inputs-row" class="otp-boxes-row">
+                  <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" data-otp-idx="0" aria-label="OTP Digit 1" />
+                  <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" data-otp-idx="1" aria-label="OTP Digit 2" />
+                  <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" data-otp-idx="2" aria-label="OTP Digit 3" />
+                  <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" data-otp-idx="3" aria-label="OTP Digit 4" />
+                  <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" data-otp-idx="4" aria-label="OTP Digit 5" />
+                  <input class="otp-box" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" data-otp-idx="5" aria-label="OTP Digit 6" />
+                </div>
+
+                <div class="otp-meta-row">
+                  <span id="otp-expiry-text" style="font-size: 0.78rem; font-weight: 700; color: var(--text-muted);"></span>
+                  <button id="btn-resend-otp" type="button" class="otp-resend-link" disabled>Resend OTP</button>
+                </div>
+
+                <button id="btn-verify-otp" class="btn-primary" type="submit" data-i18n="verify_otp_btn">VERIFY &amp; LOGIN</button>
+              </form>
+            </div>
           </div>
         </section>
 

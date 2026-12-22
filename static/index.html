@@ -107,17 +107,17 @@
             <div id="auth-step-otp" style="display: none;">
               <div class="otp-target-bar">
                 <div>
-                  <div style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700;" data-i18n="otp_sent_to_label">6-digit OTP sent via SMS to</div>
+                  <div id="otp-sent-to-label" style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700;" data-i18n="otp_sent_to_label">6-digit OTP sent via SMS to</div>
                   <div id="otp-phone-display" style="font-size: 1rem; font-weight: 800; color: var(--forest);">+91 9876543210</div>
                 </div>
                 <button id="btn-edit-mobile" type="button" class="mini-pill-btn otp-change-btn" data-i18n="edit_mobile_btn">Change</button>
               </div>
 
-              <!-- Real SMS Inbox Notice: OTP NEVER shown on website; arrives ONLY in phone owner's Messages inbox -->
+              <!-- Real SMS / Messenger Inbox Notice: OTP NEVER shown on website; arrives ONLY in phone owner's inbox -->
               <div id="sms-inbox-notice" class="sms-inbox-notice">
-                <div class="sms-inbox-title" data-i18n="sms_inbox_notice_title">Check your SMS / Messages app</div>
-                <div class="sms-inbox-desc" data-i18n="sms_inbox_notice_desc">
-                  The 6-digit OTP was sent strictly to your mobile number's Messages inbox. Auto-fill appears only when the owner's SIM receives the SMS.
+                <div id="sms-inbox-notice-title" class="sms-inbox-title" data-i18n="sms_inbox_notice_title">Check your SMS / Messages app</div>
+                <div id="sms-inbox-notice-desc" class="sms-inbox-desc" data-i18n="sms_inbox_notice_desc">
+                  We sent the 6-digit OTP only to this number's Messages inbox. Auto-fill appears only when the phone owner's SIM receives the SMS.
                 </div>
               </div>
 

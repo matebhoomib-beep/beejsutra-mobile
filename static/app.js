@@ -75,6 +75,7 @@
     otpChallengeId: "",
     otpPhone10: "",
     otpCountryCode: "+91",
+    otpDeliveryChannel: "sms",
     otpExpiresAtMs: 0,
     otpResendUntilMs: 0,
     otpTimerId: null,
@@ -175,6 +176,7 @@
     updateTtsButton();
     updateMobileDigitCount();
     updateOtpTimersUI();
+    updateOtpChannelNotice();
 
     if (state.currentScreen === "screen-recommend") renderWeatherAndRecs();
     if (state.currentScreen === "screen-buy-seeds") renderCatalog();
@@ -424,6 +426,16 @@
       });
   }
 
+  function updateOtpChannelNotice() {
+    const isWa = state.otpDeliveryChannel === "whatsapp";
+    const lblEl = document.getElementById("otp-sent-to-label");
+    const titleEl = document.getElementById("sms-inbox-notice-title");
+    const descEl = document.getElementById("sms-inbox-notice-desc");
+    if (lblEl) lblEl.textContent = t(isWa ? "otp_sent_to_whatsapp_label" : "otp_sent_to_label");
+    if (titleEl) titleEl.textContent = t(isWa ? "whatsapp_inbox_notice_title" : "sms_inbox_notice_title");
+    if (descEl) descEl.textContent = t(isWa ? "whatsapp_inbox_notice_desc" : "sms_inbox_notice_desc");
+  }
+
   async function sendOtpCode(isResend = false) {
     showAuthError("");
     const nameInput = document.getElementById("reg-name");
@@ -467,14 +479,21 @@
       state.otpChallengeId = resp.challenge_id || "";
       state.otpPhone10 = resp.mobile_10 || mobile10;
       state.otpCountryCode = cc;
+      state.otpDeliveryChannel = (resp.delivery && resp.delivery.channel) || "sms";
 
       document.getElementById("otp-phone-display").textContent = `${cc} ${state.otpPhone10}`;
       setOtpBoxesValue("");
+      updateOtpChannelNotice();
 
       showAuthStep("otp");
       startOtpTimers(resp.expires_in_seconds || 180, resp.resend_cooldown_seconds || 20);
-      startWebOtpListener();
-      showToast(t("otp_sent_toast"));
+      if (state.otpDeliveryChannel === "whatsapp") {
+        abortWebOtpListener();
+        showToast(t("whatsapp_sent_toast"));
+      } else {
+        startWebOtpListener();
+        showToast(t("otp_sent_toast"));
+      }
       const firstBox = getOtpBoxes()[0];
       if (firstBox) setTimeout(() => firstBox.focus(), 60);
     } catch (err) {

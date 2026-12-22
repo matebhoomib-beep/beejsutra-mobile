@@ -536,11 +536,60 @@ class BeejSutraMobileTests(unittest.TestCase):
             ) as mock_post:
                 res = send_otp_sms("+919876543210", "9876543210", "654321", "OTP 654321")
                 self.assertEqual(res["provider"], "textbee")
+                self.assertEqual(res["channel"], "sms")
                 self.assertEqual(res["message_id"], "batch_9")
                 url_called, payload_sent, headers_sent = mock_post.call_args.args
                 self.assertEqual(url_called, "https://api.textbee.dev/api/v1/gateway/send-sms")
                 self.assertEqual(payload_sent["recipients"], ["+919876543210"])
                 self.assertEqual(headers_sent["x-api-key"], "tb_secret")
+
+        # Verify Meta WhatsApp Cloud API request shape (text & template modes)
+        with patch.dict(
+            "os.environ",
+            {
+                "WHATSAPP_ACCESS_TOKEN": "wa_token_123",
+                "WHATSAPP_PHONE_NUMBER_ID": "99887766",
+            },
+            clear=True,
+        ):
+            with patch(
+                "beejsutra_mobile.sms_gateway._http_post_json",
+                return_value={"messages": [{"id": "wamid.abc123"}]},
+            ) as mock_post:
+                res = send_otp_sms("+919876543210", "9876543210", "123456", "BeejSutra OTP: 123456")
+                self.assertEqual(res["provider"], "whatsapp")
+                self.assertEqual(res["channel"], "whatsapp")
+                self.assertEqual(res["message_id"], "wamid.abc123")
+                url_called, payload_sent, headers_sent = mock_post.call_args.args
+                self.assertEqual(url_called, "https://graph.facebook.com/v21.0/99887766/messages")
+                self.assertEqual(payload_sent["messaging_product"], "whatsapp")
+                self.assertEqual(payload_sent["to"], "919876543210")
+                self.assertEqual(payload_sent["type"], "text")
+                self.assertIn("123456", payload_sent["text"]["body"])
+                self.assertEqual(headers_sent["Authorization"], "Bearer wa_token_123")
+
+        with patch.dict(
+            "os.environ",
+            {
+                "WHATSAPP_ACCESS_TOKEN": "wa_token_123",
+                "WHATSAPP_PHONE_NUMBER_ID": "99887766",
+                "WHATSAPP_TEMPLATE_NAME": "beejsutra_otp",
+                "WHATSAPP_TEMPLATE_LANG": "en",
+                "WHATSAPP_TEMPLATE_HAS_BUTTON": "1",
+            },
+            clear=True,
+        ):
+            with patch(
+                "beejsutra_mobile.sms_gateway._http_post_json",
+                return_value={"messages": [{"id": "wamid.tmpl1"}]},
+            ) as mock_post:
+                res = send_otp_sms("+919876543210", "9876543210", "654987", "OTP")
+                self.assertEqual(res["provider"], "whatsapp")
+                _, payload_sent, _ = mock_post.call_args.args
+                self.assertEqual(payload_sent["type"], "template")
+                self.assertEqual(payload_sent["template"]["name"], "beejsutra_otp")
+                self.assertEqual(payload_sent["template"]["components"][0]["parameters"][0]["text"], "654987")
+                self.assertEqual(payload_sent["template"]["components"][1]["parameters"][0]["text"], "654987")
 
 
 if __name__ == "__main__":

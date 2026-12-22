@@ -262,7 +262,13 @@ def _make_handler(app: MobileApplication):
             path = parsed.path
 
             if path == "/api/health":
-                self._send_json({"status": "ok", "service": "BeejSutra Mobile PWA"})
+                self._send_json(
+                    {
+                        "status": "ok",
+                        "service": "BeejSutra Mobile PWA",
+                        "otp_gateway_ready": is_sms_gateway_configured(),
+                    }
+                )
                 return
 
             if path == "/api/auth/me":
@@ -407,11 +413,12 @@ def _make_handler(app: MobileApplication):
                 except SMSGatewayNotConfiguredError:
                     self._send_json(
                         {
-                            "error": "SMS OTP gateway is not configured on this server. Real SMS delivery to your mobile number's Messages inbox is required before anyone can receive an OTP.",
+                            "error": "SMS / Messenger OTP gateway is not configured on this server. Real OTP delivery to the owner's mobile number (Messages inbox or WhatsApp Messenger) is required before anyone can receive an OTP.",
                             "code": "SMS_GATEWAY_NOT_CONFIGURED",
                             "setup_providers": [
                                 "SMS Gateway for Android (Free via SIM: SMSGATE_LOGIN, SMSGATE_PASSWORD)",
                                 "TextBee Android SMS (Free tier via SIM: TEXTBEE_API_KEY)",
+                                "Meta WhatsApp Cloud API (Free tier Messenger: WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID)",
                                 "Fast2SMS (FAST2SMS_API_KEY)",
                                 "Twilio (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER)",
                             ],
@@ -455,7 +462,7 @@ def _make_handler(app: MobileApplication):
                         "expires_in_seconds": expires_sec,
                         "resend_cooldown_seconds": 20,
                         "delivery": {
-                            "channel": "sms",
+                            "channel": delivery_meta.get("channel", "sms"),
                             "provider": delivery_meta.get("provider_label", "Mobile SMS"),
                             "sent_to_messages_inbox": True,
                         },

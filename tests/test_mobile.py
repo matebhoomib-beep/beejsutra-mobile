@@ -113,6 +113,7 @@ class BeejSutraMobileTests(unittest.TestCase):
         self.assertNotIn("free-sms-banner", html)
         self.assertNotIn("btn-autofill-otp", html)
         self.assertIn("sms-inbox-notice", html)
+        self.assertIn('maxlength="6" autocomplete="one-time-code"', html)
 
         # Legacy /admin-otp path redirects back to app root
         class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -511,7 +512,34 @@ class BeejSutraMobileTests(unittest.TestCase):
                     payload={"name": "Ramesh Patel", "mobile": "9876543210", "country_code": "+91"},
                 )
             self.assertEqual(err_ctx.exception.code, 502)
+            err_json = json.loads(err_ctx.exception.read().decode("utf-8"))
+            self.assertEqual(err_json["code"], "SMS_DELIVERY_FAILED")
+            self.assertIn("Gateway offline", err_json["detail"])
             err_ctx.exception.close()
+
+        # Verify Fast2SMS DLT route requires sender/message IDs when configured as dlt
+        with patch.dict("os.environ", {"FAST2SMS_API_KEY": "f2_key", "FAST2SMS_ROUTE": "dlt"}, clear=True):
+            with self.assertRaises(SMSDeliveryError):
+                send_otp_sms("+919876543210", "9876543210", "123456", "OTP 123456")
+
+        with patch.dict(
+            "os.environ",
+            {
+                "FAST2SMS_API_KEY": "f2_key",
+                "FAST2SMS_ROUTE": "dlt",
+                "FAST2SMS_SENDER_ID": "BEEJST",
+                "FAST2SMS_MESSAGE_ID": "170001",
+            },
+            clear=True,
+        ):
+            with patch("beejsutra_mobile.sms_gateway._http_post_json", return_value={"return": True, "request_id": "req1"}) as mock_post:
+                res = send_otp_sms("+919876543210", "9876543210", "123456", "OTP 123456")
+                self.assertEqual(res["provider"], "fast2sms")
+                _, payload_sent, headers_sent = mock_post.call_args.args
+                self.assertEqual(payload_sent["route"], "dlt")
+                self.assertEqual(payload_sent["sender_id"], "BEEJST")
+                self.assertEqual(payload_sent["message"], "170001")
+                self.assertEqual(headers_sent["authorization"], "f2_key")
 
         # Verify SMS Gateway for Android request shape
         with patch.dict(

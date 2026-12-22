@@ -214,6 +214,21 @@ def _send_via_fast2sms(mobile_10: str, otp_code: str, message: str, timeout: flo
             "flash": 0,
             "numbers": mobile_10,
         }
+    elif route == "dlt":
+        sender_id = os.environ.get("FAST2SMS_SENDER_ID", "").strip()
+        template_id = os.environ.get("FAST2SMS_MESSAGE_ID", "").strip()
+        if not sender_id or not template_id:
+            raise SMSDeliveryError(
+                "Fast2SMS DLT route requires FAST2SMS_SENDER_ID and FAST2SMS_MESSAGE_ID."
+            )
+        payload = {
+            "route": "dlt",
+            "sender_id": sender_id,
+            "message": template_id,
+            "variables_values": otp_code,
+            "flash": 0,
+            "numbers": mobile_10,
+        }
     else:
         payload = {
             "route": "otp",

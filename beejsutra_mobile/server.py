@@ -262,11 +262,13 @@ def _make_handler(app: MobileApplication):
             path = parsed.path
 
             if path == "/api/health":
+                provider = active_sms_provider()
                 self._send_json(
                     {
                         "status": "ok",
                         "service": "BeejSutra Mobile PWA",
-                        "otp_gateway_ready": is_sms_gateway_configured(),
+                        "otp_gateway_ready": bool(provider),
+                        "otp_provider": provider or None,
                     }
                 )
                 return
@@ -411,6 +413,9 @@ def _make_handler(app: MobileApplication):
                         message=sms_text,
                     )
                 except SMSGatewayNotConfiguredError:
+                    print(
+                        "[BeejSutra OTP ERROR] 503 SMS_GATEWAY_NOT_CONFIGURED: set SMSGATE_LOGIN/SMSGATE_PASSWORD, TEXTBEE_API_KEY, WHATSAPP_ACCESS_TOKEN/WHATSAPP_PHONE_NUMBER_ID, FAST2SMS_API_KEY, or TWILIO_* in Railway Variables or local .env."
+                    )
                     self._send_json(
                         {
                             "error": "SMS / Messenger OTP gateway is not configured on this server. Real OTP delivery to the owner's mobile number (Messages inbox or WhatsApp Messenger) is required before anyone can receive an OTP.",
@@ -427,11 +432,12 @@ def _make_handler(app: MobileApplication):
                     )
                     return
                 except SMSDeliveryError as exc:
+                    print(f"[BeejSutra OTP ERROR] 502 SMS_DELIVERY_FAILED: {exc}")
                     self._send_json(
                         {
-                            "error": "Unable to deliver OTP SMS to your mobile number right now. Please check mobile signal and try again.",
+                            "error": "Unable to deliver OTP to your mobile number right now. Please check gateway credentials/signal and try again.",
                             "code": "SMS_DELIVERY_FAILED",
-                            "detail": str(exc)[:180],
+                            "detail": str(exc)[:220],
                         },
                         status=502,
                     )

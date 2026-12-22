@@ -497,9 +497,13 @@
       const firstBox = getOtpBoxes()[0];
       if (firstBox) setTimeout(() => firstBox.focus(), 60);
     } catch (err) {
+      const payload = err.payload || {};
       const errMsg = err.message || "Unable to send OTP. Please try again.";
-      const missingGateway = /gateway is not configured/i.test(errMsg);
-      showAuthError(errMsg, missingGateway);
+      const missingGateway =
+        payload.code === "SMS_GATEWAY_NOT_CONFIGURED" || /gateway is not configured/i.test(errMsg);
+      const displayMsg =
+        !missingGateway && payload.detail ? `${errMsg} (${payload.detail})` : errMsg;
+      showAuthError(displayMsg, missingGateway);
       if (isResend) updateOtpTimersUI();
     } finally {
       btn.disabled = false;
@@ -1929,6 +1933,9 @@
 
     const otpBoxes = getOtpBoxes();
     otpBoxes.forEach((box, idx) => {
+      box.addEventListener("focus", () => {
+        try { box.select(); } catch (_) {}
+      });
       box.addEventListener("input", (e) => {
         const clean = (e.target.value || "").replace(/\D/g, "");
         if (clean.length > 1) {

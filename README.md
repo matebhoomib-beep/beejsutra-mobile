@@ -16,7 +16,7 @@ Installable **Progressive Web App (PWA)** for **BeejSutra — From Seed to Marke
 
 ## 2. Features Implemented
 
-- **Frictionless Direct Farmer Sign-In**: Compulsory Farmer Name + 10-digit Mobile Number + optional Village/District with instant 1-tap login and 30-day persistent `HttpOnly` sessions.
+- **Real Mobile OTP Sign-In (`10-digit`)**: Sends a 6-digit OTP strictly to the owner's mobile number via **TextBee Android SMS** (`TEXTBEE_API_KEY`), **SMS Gateway for Android** (`SMSGATE_LOGIN` / `SMSGATE_PASSWORD`), **Meta WhatsApp Cloud API** (`WHATSAPP_ACCESS_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID`), **Fast2SMS**, or **Twilio** (with WebOTP / `one-time-code` autofill only when the recipient phone receives the message and 30-day persistent `HttpOnly` sessions). Copy `.env.example` to `.env` for local testing or configure Variables in Railway before deploying.
 - **3 Primary Dashboard Actions**:
   1. **BUY SEEDS**: Live search bar + category filter strip, all 26 organic-grade 500g seed varieties (`₹100–₹200`, saving `₹50–₹80` vs market organic prices), `500g — <Seed Name>` format everywhere, inline `− qty +` card steppers, floating sticky checkout bar, seed detail bottom sheet, fast checkout, and **My Orders** (cancel mistaken orders or return defective packets).
   2. **SELL CROPS**: Direct farmer procurement prices above typical wholesaler rates (`Potato`/`Tomato` at `₹11/kg` vs `₹4/kg` wholesaler), weight presets (`25–250 kg` + custom), Grade A/B, guaranteed payout comparison, and voice/touch submission.

@@ -1,4 +1,4 @@
-"""End-to-end automated tests for BeejSutra Mobile PWA (Zero-OTP Direct Login & Redesigned Mobile UI)."""
+"""End-to-end automated tests for BeejSutra Mobile PWA (Strict SMS/WhatsApp OTP & Redesigned Mobile UI)."""
 
 import base64
 import io
@@ -570,6 +570,42 @@ class BeejSutraMobileTests(unittest.TestCase):
                 self.assertEqual(url_called, "https://api.textbee.dev/api/v1/gateway/send-sms")
                 self.assertEqual(payload_sent["recipients"], ["+919876543210"])
                 self.assertEqual(headers_sent["x-api-key"], "tb_secret")
+
+        # Verify TextBee fallback device discovery when send-sms lacks default device
+        with patch.dict("os.environ", {"TEXTBEE_API_KEY": "tb_secret"}, clear=True):
+            with patch(
+                "beejsutra_mobile.sms_gateway._http_post_json",
+                side_effect=[
+                    SMSDeliveryError("No default device set"),
+                    {"data": {"smsBatchId": "batch_fallback"}},
+                ],
+            ) as mock_post, patch(
+                "beejsutra_mobile.sms_gateway._http_get_json",
+                return_value={
+                    "data": [
+                        {"_id": "dev_old", "enabled": False, "lastHeartbeat": "2026-12-22T01:00:00Z"},
+                        {"_id": "dev_live", "enabled": True, "lastHeartbeat": "2026-12-23T01:55:00Z"},
+                    ]
+                },
+            ):
+                res = send_otp_sms("+919876543210", "9876543210", "654321", "OTP 654321")
+                self.assertEqual(res["provider"], "textbee")
+                self.assertEqual(res["message_id"], "batch_fallback")
+                self.assertEqual(mock_post.call_count, 2)
+                self.assertEqual(mock_post.call_args.args[1]["deviceId"], "dev_live")
+
+        # Verify TextBee disabled-device error gives actionable instructions
+        with patch.dict("os.environ", {"TEXTBEE_API_KEY": "tb_secret"}, clear=True):
+            with patch(
+                "beejsutra_mobile.sms_gateway._http_post_json",
+                side_effect=SMSDeliveryError("No device available"),
+            ), patch(
+                "beejsutra_mobile.sms_gateway._http_get_json",
+                return_value={"data": [{"_id": "dev_off", "enabled": False}]},
+            ):
+                with self.assertRaises(SMSDeliveryError) as dis_ctx:
+                    send_otp_sms("+919876543210", "9876543210", "654321", "OTP 654321")
+                self.assertIn("Gateway Enabled", str(dis_ctx.exception))
 
         # Verify Meta WhatsApp Cloud API request shape (text & template modes)
         with patch.dict(

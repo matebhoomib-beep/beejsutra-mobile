@@ -1938,15 +1938,16 @@
       });
       box.addEventListener("input", (e) => {
         const clean = (e.target.value || "").replace(/\D/g, "");
-        if (clean.length > 1) {
+        if (clean.length >= 3) {
           setOtpBoxesValue(clean);
           const filled = getEnteredOtp();
           if (filled.length === 6) verifyOtpCode();
           else if (otpBoxes[Math.min(5, clean.length)]) otpBoxes[Math.min(5, clean.length)].focus();
           return;
         }
-        e.target.value = clean;
-        if (clean && idx < 5) {
+        const single = clean.length === 2 ? clean.slice(-1) : clean;
+        e.target.value = single;
+        if (single && idx < 5) {
           otpBoxes[idx + 1].focus();
         }
         if (getEnteredOtp().length === 6) {

@@ -113,6 +113,38 @@ def is_sms_gateway_configured() -> bool:
     return bool(active_sms_provider())
 
 
+def _http_get_json(
+    url: str,
+    headers: Dict[str, str],
+    timeout: float,
+) -> Dict[str, Any]:
+    merged_headers = {
+        "Accept": "application/json",
+        "User-Agent": "BeejSutraMobile/2.0",
+        **headers,
+    }
+    req = urllib.request.Request(url, headers=merged_headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            if not raw.strip():
+                return {"ok": True}
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {"data": parsed}
+            except json.JSONDecodeError:
+                return {"raw": raw[:300]}
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")[:240]
+        except Exception:
+            pass
+        raise SMSDeliveryError(f"SMS gateway HTTP {exc.code}: {err_body or exc.reason}") from exc
+    except Exception as exc:
+        raise SMSDeliveryError(f"SMS gateway network error: {exc}") from exc
+
+
 def _http_post_json(
     url: str,
     payload: Dict[str, Any],
@@ -176,6 +208,16 @@ def _send_via_smsgate(phone_e164: str, message: str, timeout: float) -> Dict[str
     }
 
 
+def fetch_textbee_devices(api_key: str, timeout: float = 10.0) -> list:
+    """List registered Android devices from a TextBee account."""
+    url = os.environ.get("TEXTBEE_DEVICES_URL", "").strip() or "https://api.textbee.dev/api/v1/gateway/devices"
+    res = _http_get_json(url, {"x-api-key": api_key.strip()}, timeout=timeout)
+    raw_list = res.get("data")
+    if not isinstance(raw_list, list):
+        raw_list = res.get("devices") if isinstance(res.get("devices"), list) else []
+    return [d for d in raw_list if isinstance(d, dict)]
+
+
 def _send_via_textbee(phone_e164: str, message: str, timeout: float) -> Dict[str, Any]:
     api_key = os.environ["TEXTBEE_API_KEY"].strip()
     url = os.environ.get("TEXTBEE_URL", "").strip() or "https://api.textbee.dev/api/v1/gateway/send-sms"
@@ -190,7 +232,33 @@ def _send_via_textbee(phone_e164: str, message: str, timeout: float) -> Dict[str
     if sim_slot.isdigit():
         payload["simSlotIndex"] = int(sim_slot)
 
-    res = _http_post_json(url, payload, {"x-api-key": api_key}, timeout=timeout)
+    try:
+        res = _http_post_json(url, payload, {"x-api-key": api_key}, timeout=timeout)
+    except SMSDeliveryError as first_err:
+        # If caller did not pin TEXTBEE_DEVICE_ID, look up registered devices to auto-select an enabled one
+        if device_id:
+            raise
+        try:
+            devices = fetch_textbee_devices(api_key, timeout=min(timeout, 8.0))
+        except SMSDeliveryError:
+            raise first_err
+
+        enabled_devices = [d for d in devices if d.get("enabled") is True]
+        if devices and not enabled_devices:
+            raise SMSDeliveryError(
+                "TextBee device is connected but disabled. Open the TextBee app on your phone and turn ON 'Gateway Enabled'."
+            ) from first_err
+
+        resolved_id = ""
+        if enabled_devices:
+            enabled_devices.sort(key=lambda d: str(d.get("lastHeartbeat") or d.get("updatedAt") or ""), reverse=True)
+            resolved_id = str(enabled_devices[0].get("_id") or enabled_devices[0].get("id") or "").strip()
+        if not resolved_id or resolved_id == device_id:
+            raise first_err
+
+        retry_payload = dict(payload, deviceId=resolved_id)
+        res = _http_post_json(url, retry_payload, {"x-api-key": api_key}, timeout=timeout)
+
     msg_id = ""
     if isinstance(res.get("data"), dict):
         msg_id = str(res["data"].get("smsBatchId") or res["data"].get("_id") or "")
